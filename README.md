@@ -281,10 +281,3 @@ Figures are missing
 - Confirm that `outputs/{dataset}/{model}/{seed}/samples.csv` exists.
 - For interpretability figures, confirm that the FGKAN run exported support and basis CSV files.
 
-## Anonymous Submission
-
-The repository does not require author-specific paths. If submitting anonymously, keep dataset paths relative and remove any generated files that contain local machine paths.
-
-## Citation
-
-Citation information will be added after the paper metadata is finalized.

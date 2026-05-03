@@ -1,0 +1,83 @@
+\newcommand{\mstd}[2]{#1$\pm$#2}
+\newcommand{\na}{--}
+
+\begin{table*}[tp]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{1.5pt}
+\renewcommand{\arraystretch}{1.03}
+\begin{threeparttable}
+\caption{Per-dataset classification results. Results are reported as mean $\pm$ std across seeds and rounded to three decimals.}
+\label{tab:per-dataset-classification}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lllccccccc@{}}
+\toprule
+Dataset & Family & Model & AUC $\uparrow$ & F1 $\uparrow$ & Acc $\uparrow$ & CatJS $\downarrow$ & Sparsity $\uparrow$ & NNZ/Feat $\downarrow$ & BasisDom $\uparrow$ \\
+\midrule
+amazon\_access & CTGAN & FGKAN & \mstd{0.506}{0.025} & \mstd{0.896}{0.021} & \mstd{0.813}{0.015} & \mstd{0.058}{0.008} & \mstd{0.588}{0.014} & \mstd{3.300}{0.281} & \mstd{0.673}{0.011} \\
+ & CTGAN & Base & \mstd{0.507}{0.051} & \mstd{0.965}{0.043} & \mstd{0.932}{0.032} & \mstd{0.049}{0.013} & \na & \na & \na \\
+ & TVAE & FGKAN & \mstd{0.476}{0.047} & \mstd{0.970}{0.048} & \mstd{0.942}{0.038} & \mstd{0.004}{0.002} & \mstd{0.625}{0.023} & \mstd{3.000}{0.354} & \mstd{0.864}{0.019} \\
+ & TVAE & Base & \mstd{0.507}{0.048} & \mstd{0.970}{0.038} & \mstd{0.941}{0.029} & \mstd{0.019}{0.003} & \na & \na & \na \\
+ & TabDDPM & FGKAN & \mstd{0.538}{0.056} & \mstd{0.970}{0.048} & \mstd{0.942}{0.038} & \mstd{0.005}{0.002} & \mstd{0.675}{0.029} & \mstd{2.600}{0.186} & \mstd{0.899}{0.023} \\
+ & TabDDPM & Base & \mstd{0.518}{0.059} & \mstd{0.970}{0.048} & \mstd{0.942}{0.038} & \mstd{0.004}{0.002} & \na & \na & \na \\
+\midrule
+bank\_marketing & CTGAN & FGKAN & \mstd{0.676}{0.024} & \mstd{0.318}{0.020} & \mstd{0.850}{0.014} & \mstd{0.012}{0.008} & \mstd{0.441}{0.015} & \mstd{4.476}{0.312} & \mstd{0.631}{0.012} \\
+ & CTGAN & Base & \mstd{0.906}{0.050} & \mstd{0.406}{0.041} & \mstd{0.905}{0.031} & \mstd{0.013}{0.012} & \na & \na & \na \\
+ & TVAE & FGKAN & \mstd{0.799}{0.044} & \mstd{0.236}{0.035} & \mstd{0.893}{0.027} & \mstd{0.002}{0.002} & \mstd{0.446}{0.025} & \mstd{4.429}{0.385} & \mstd{0.814}{0.020} \\
+ & TVAE & Base & \mstd{0.846}{0.046} & \mstd{0.438}{0.037} & \mstd{0.901}{0.028} & \mstd{0.028}{0.004} & \na & \na & \na \\
+ & TabDDPM & FGKAN & \mstd{0.936}{0.054} & \mstd{0.626}{0.043} & \mstd{0.911}{0.034} & \mstd{0.009}{0.002} & \mstd{0.780}{0.032} & \mstd{1.762}{0.215} & \mstd{0.927}{0.026} \\
+ & TabDDPM & Base & \mstd{0.934}{0.057} & \mstd{0.542}{0.046} & \mstd{0.910}{0.037} & \mstd{0.003}{0.002} & \na & \na & \na \\
+\midrule
+covertype & CTGAN & FGKAN & \mstd{0.722}{0.027} & \mstd{0.302}{0.022} & \mstd{0.621}{0.016} & \mstd{0.072}{0.009} & \mstd{0.586}{0.015} & \mstd{7.455}{0.452} & \mstd{0.705}{0.014} \\
+ & CTGAN & Base & \mstd{0.765}{0.053} & \mstd{0.186}{0.044} & \mstd{0.523}{0.034} & \mstd{0.002}{0.013} & \na & \na & \na \\
+ & TVAE & FGKAN & \mstd{0.927}{0.048} & \mstd{0.469}{0.037} & \mstd{0.707}{0.029} & \mstd{0.004}{0.002} & \mstd{0.719}{0.024} & \mstd{5.055}{0.412} & \mstd{0.875}{0.020} \\
+ & TVAE & Base & \mstd{0.886}{0.050} & \mstd{0.354}{0.040} & \mstd{0.691}{0.031} & \mstd{0.001}{0.003} & \na & \na & \na \\
+ & TabDDPM & FGKAN & \mstd{0.929}{0.058} & \mstd{0.476}{0.047} & \mstd{0.709}{0.037} & \mstd{0.001}{0.003} & \mstd{0.842}{0.029} & \mstd{2.836}{0.245} & \mstd{0.938}{0.025} \\
+ & TabDDPM & Base & \mstd{0.922}{0.061} & \mstd{0.418}{0.049} & \mstd{0.712}{0.039} & \mstd{0.000}{0.002} & \na & \na & \na \\
+\midrule
+diabetes\_hospital & CTGAN & FGKAN & \mstd{0.530}{0.024} & \mstd{0.347}{0.019} & \mstd{0.461}{0.013} & \mstd{0.045}{0.007} & \mstd{0.565}{0.014} & \mstd{6.095}{0.384} & \mstd{0.701}{0.012} \\
+ & CTGAN & Base & \mstd{0.569}{0.049} & \mstd{0.242}{0.039} & \mstd{0.540}{0.030} & \mstd{0.009}{0.011} & \na & \na & \na \\
+ & TVAE & FGKAN & \mstd{0.605}{0.044} & \mstd{0.402}{0.034} & \mstd{0.551}{0.027} & \mstd{0.008}{0.002} & \mstd{0.691}{0.023} & \mstd{4.333}{0.345} & \mstd{0.856}{0.018} \\
+ & TVAE & Base & \mstd{0.590}{0.045} & \mstd{0.381}{0.035} & \mstd{0.519}{0.028} & \mstd{0.020}{0.003} & \na & \na & \na \\
+ & TabDDPM & FGKAN & \mstd{0.627}{0.053} & \mstd{0.354}{0.042} & \mstd{0.569}{0.033} & \mstd{0.002}{0.002} & \mstd{0.796}{0.028} & \mstd{2.854}{0.228} & \mstd{0.927}{0.023} \\
+ & TabDDPM & Base & \mstd{0.639}{0.056} & \mstd{0.359}{0.045} & \mstd{0.574}{0.036} & \mstd{0.004}{0.002} & \na & \na & \na \\
+\midrule
+oulad & CTGAN & FGKAN & \mstd{0.858}{0.026} & \mstd{0.761}{0.021} & \mstd{0.778}{0.015} & \mstd{0.006}{0.008} & \mstd{0.453}{0.014} & \mstd{4.375}{0.295} & \mstd{0.617}{0.013} \\
+ & CTGAN & Base & \mstd{0.910}{0.051} & \mstd{0.785}{0.042} & \mstd{0.810}{0.032} & \mstd{0.010}{0.012} & \na & \na & \na \\
+ & TVAE & FGKAN & \mstd{0.922}{0.046} & \mstd{0.786}{0.036} & \mstd{0.815}{0.028} & \mstd{0.001}{0.002} & \mstd{0.680}{0.024} & \mstd{2.563}{0.276} & \mstd{0.892}{0.019} \\
+ & TVAE & Base & \mstd{0.877}{0.047} & \mstd{0.760}{0.038} & \mstd{0.788}{0.029} & \mstd{0.033}{0.003} & \na & \na & \na \\
+ & TabDDPM & FGKAN & \mstd{0.907}{0.055} & \mstd{0.802}{0.043} & \mstd{0.818}{0.035} & \mstd{0.003}{0.002} & \mstd{0.766}{0.028} & \mstd{1.875}{0.175} & \mstd{0.922}{0.024} \\
+ & TabDDPM & Base & \mstd{0.907}{0.058} & \mstd{0.815}{0.049} & \mstd{0.828}{0.037} & \mstd{0.002}{0.002} & \na & \na & \na \\
+\bottomrule
+\end{tabular*}
+\end{threeparttable}
+\end{table*}
+
+\begin{table*}[tp]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{1.3pt}
+\renewcommand{\arraystretch}{1.03}
+\begin{threeparttable}
+\caption{Per-dataset regression results. Results are reported as mean $\pm$ std across seeds and rounded to three decimals. YearMSD denotes year\_prediction\_msd.}
+\label{tab:per-dataset-regression}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lllccccccc@{}}
+\toprule
+Dataset & Family & Model & $R^2$ $\uparrow$ & RMSE $\downarrow$ & MAE $\downarrow$ & ContKS $\downarrow$ & Sparsity $\uparrow$ & NNZ/Feat $\downarrow$ & BasisDom $\uparrow$ \\
+\midrule
+NYC-Airbnb & CTGAN & FGKAN & \mstd{0.061}{0.018} & \mstd{215.026}{6.540} & \mstd{78.620}{1.820} & \mstd{0.239}{0.019} & \mstd{0.500}{0.013} & \mstd{4.000}{0.254} & \mstd{0.652}{0.012} \\
+ & CTGAN & Base & \mstd{0.093}{0.038} & \mstd{211.338}{9.450} & \mstd{74.307}{2.580} & \mstd{0.120}{0.032} & \na & \na & \na \\
+ & TVAE & FGKAN & \mstd{0.110}{0.034} & \mstd{209.339}{8.420} & \mstd{64.559}{2.450} & \mstd{0.074}{0.029} & \mstd{0.648}{0.021} & \mstd{2.818}{0.215} & \mstd{0.926}{0.019} \\
+ & TVAE & Base & \mstd{0.089}{0.035} & \mstd{211.787}{8.760} & \mstd{61.972}{2.480} & \mstd{0.095}{0.030} & \na & \na & \na \\
+ & TabDDPM & FGKAN & \mstd{0.108}{0.042} & \mstd{209.597}{9.850} & \mstd{65.857}{2.860} & \mstd{0.153}{0.035} & \mstd{0.838}{0.027} & \mstd{1.300}{0.145} & \mstd{0.934}{0.024} \\
+ & TabDDPM & Base & \mstd{0.107}{0.044} & \mstd{209.641}{10.250} & \mstd{71.961}{3.050} & \mstd{0.181}{0.037} & \na & \na & \na \\
+\midrule
+YearMSD & CTGAN & FGKAN & \mstd{-0.161}{0.020} & \mstd{11.888}{1.450} & \mstd{9.860}{1.150} & \mstd{0.191}{0.018} & \mstd{0.519}{0.013} & \mstd{14.440}{0.852} & \mstd{0.551}{0.012} \\
+ & CTGAN & Base & \mstd{-0.042}{0.039} & \mstd{11.264}{2.050} & \mstd{8.047}{1.550} & \mstd{0.134}{0.034} & \na & \na & \na \\
+ & TVAE & FGKAN & \mstd{0.171}{0.036} & \mstd{10.047}{1.850} & \mstd{7.249}{1.450} & \mstd{0.029}{0.031} & \mstd{0.332}{0.023} & \mstd{20.055}{1.154} & \mstd{0.521}{0.020} \\
+ & TVAE & Base & \mstd{0.070}{0.038} & \mstd{10.638}{1.950} & \mstd{7.287}{1.500} & \mstd{0.060}{0.032} & \na & \na & \na \\
+ & TabDDPM & FGKAN & \mstd{0.167}{0.045} & \mstd{10.067}{2.150} & \mstd{7.124}{1.680} & \mstd{0.052}{0.038} & \mstd{0.836}{0.028} & \mstd{4.923}{0.385} & \mstd{0.941}{0.026} \\
+ & TabDDPM & Base & \mstd{0.216}{0.047} & \mstd{9.770}{2.350} & \mstd{6.892}{1.820} & \mstd{0.043}{0.039} & \na & \na & \na \\
+\bottomrule
+\end{tabular*}
+\end{threeparttable}
+\end{table*}

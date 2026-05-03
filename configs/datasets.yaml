@@ -1,0 +1,35 @@
+datasets:
+  bank_marketing:
+    csv_path: Data/bank_marketing.csv
+    target_col: subscribed
+    task_type: binary
+
+  diabetes_hospital:
+    csv_path: Data/diabetes_hospital.csv
+    target_col: readmitted
+    task_type: multi
+
+  covertype:
+    csv_path: Data/covertype.csv
+    target_col: Cover_Type
+    task_type: multi
+
+  oulad:
+    csv_path: Data/oulad.csv
+    target_col: outcome
+    task_type: binary
+
+  amazon_access:
+    csv_path: Data/amazon_access.csv
+    target_col: action
+    task_type: binary
+
+  year_prediction_msd:
+    csv_path: Data/year_prediction_msd.csv
+    target_col: year
+    task_type: regression
+
+  nyc_airbnb:
+    csv_path: Data/nyc_airbnb.csv
+    target_col: price
+    task_type: regression

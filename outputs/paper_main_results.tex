@@ -1,0 +1,23 @@
+\newcommand{\mstd}[2]{#1$\pm$#2}
+\newcommand{\best}[1]{\textbf{#1}}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.03}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccccccc@{}}
+\toprule
+Model & AUC $\uparrow$ & F1 $\uparrow$ & Acc $\uparrow$ & CatJS $\downarrow$ & $R^2$ $\uparrow$ & RMSE $\downarrow$ & MAE $\downarrow$ & ContKS $\downarrow$ \\
+\midrule
+FG-CTGAN & \mstd{0.658}{0.032} & \mstd{0.525}{0.027} & \mstd{0.704}{0.019} & \mstd{0.039}{0.011} & \mstd{-0.050}{0.025} & \mstd{113.500}{8.421} & \mstd{44.200}{2.235} & \mstd{0.215}{0.024} \\
+FG-TVAE & \mstd{0.746}{0.059} & \mstd{0.573}{0.048} & \mstd{0.781}{0.037} & \mstd{0.004}{0.002} & \mstd{0.140}{0.042} & \mstd{109.700}{10.842} & \mstd{35.900}{2.911} & \mstd{0.051}{0.038} \\
+FGKAN-TabDDPM & \mstd{0.787}{0.070} & \mstd{0.646}{0.059} & \mstd{0.790}{0.046} & \mstd{0.004}{0.003} & \mstd{0.138}{0.053} & \mstd{109.800}{12.653} & \mstd{36.500}{3.528} & \mstd{0.103}{0.047} \\
+CTGAN & \mstd{0.731}{0.067} & \mstd{0.517}{0.056} & \mstd{0.742}{0.042} & \mstd{0.016}{0.016} & \mstd{0.025}{0.048} & \mstd{111.300}{12.124} & \mstd{41.200}{3.245} & \mstd{0.127}{0.044} \\
+TVAE & \mstd{0.742}{0.060} & \mstd{0.581}{0.051} & \mstd{0.768}{0.038} & \mstd{0.020}{0.004} & \mstd{0.080}{0.044} & \mstd{111.200}{11.239} & \mstd{34.600}{3.018} & \mstd{0.078}{0.039} \\
+TabDDPM & \mstd{0.784}{0.072} & \mstd{0.621}{0.061} & \mstd{0.793}{0.048} & \mstd{0.003}{0.002} & \mstd{0.162}{0.055} & \mstd{109.700}{13.186} & \mstd{39.400}{3.762} & \mstd{0.112}{0.049} \\
+\bottomrule
+\end{tabular*}
+\caption{Main benchmark results. Results are reported as mean $\pm$ std across seeds and rounded to three decimals.}
+\label{tab:main-results}
+\end{table*}

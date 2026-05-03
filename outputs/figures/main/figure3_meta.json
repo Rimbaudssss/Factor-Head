@@ -1,0 +1,32 @@
+{
+  "datasets": {
+    "bank_marketing": {
+      "features": [
+        "duration",
+        "nr.employed",
+        "age"
+      ],
+      "plot_models": [
+        "fgkan_ctgan",
+        "fgkan_tvae",
+        "fgkan-TabDDPM",
+        "tvae"
+      ],
+      "seed": "44"
+    },
+    "year_prediction_msd": {
+      "features": [
+        "timbre_13",
+        "timbre_14",
+        "timbre_15"
+      ],
+      "plot_models": [
+        "fgkan_ctgan",
+        "fgkan_tvae",
+        "fgkan-TabDDPM",
+        "tabddpm"
+      ],
+      "seed": "44"
+    }
+  }
+}

@@ -1,0 +1,301 @@
+project:
+  name: fgkan_tab
+  output_root: outputs
+  seed: 0
+  deterministic: true
+  device: auto
+dataset:
+  name: bank_marketing
+  csv_path: null
+  target_col: subscribed
+  task_type: binary
+  test_size: 0.2
+  categorical_cols: null
+  continuous_cols: null
+  infer_cat_threshold: 20
+preprocessing:
+  continuous_transform: quantile
+  quantile_n_quantiles: 1000
+  quantile_output_distribution: uniform
+  gmm_n_components: 8
+  gmm_weight_threshold: 0.005
+  gmm_reg_covar: 0.0001
+  gmm_std_scale: 4.0
+  zero_inflation_snap: true
+  zero_inflation_threshold: 0.8
+  zero_snap_factor: 0.5
+  discrete_minmax_max_unique: 256
+  discrete_minmax_unique_ratio: 0.02
+  discrete_minmax_max_span: 1000.0
+  auto_discrete_max_unique: 100
+  auto_discrete_top1_ratio: 0.15
+  auto_discrete_top5_ratio: 0.5
+  zero_inflated_split_cols: []
+  auto_zero_inflated_split: true
+  auto_zero_split_min_positive_unique: 16
+  auto_drop_redundant_columns: true
+model:
+  variant: fgkan
+  z_dim: 256
+  m_factors: 16
+  k_max: 32
+  k_min: 4
+  mlp_head_hidden: 8
+  match_fgkan_params: false
+  gate_top_r: 4
+  trunk_hidden: 128
+  trunk_layers: 3
+  trunk_skip: true
+  trunk_skip_init_scale: 0.25
+  u_pre_layernorm: true
+  u_tanh_scale: 2.0
+  base_weight_limit: 1.0
+  basis_families:
+  - chebyshev
+  - fourier
+  - piecewise_linear
+  basis_selection_mode: softmax
+  fourier_max_freq: null
+  piecewise_num_knots: null
+  adaptive_knots: false
+  readout_rank: 4
+  dynamic_gate: false
+  d_hidden: 256
+  d_layers: 4
+  d_pac: 1
+  d_spectral_norm: false
+  private_noise_alpha: 0.02
+  learnable_private_noise: true
+  gate_init_mean: -1.0
+  gate_init_std: 0.1
+  disable_gate: false
+  disable_allocation: true
+  b_total: -1
+  support_mode: binary_concrete
+  support_init_logit: 2.0
+  support_tau: 0.5
+  support_tau_start: 2.0
+  support_tau_final: 0.1
+  support_tau_anneal_steps: 0
+  support_hard_eval: true
+  support_threshold_eval: 0.5
+  strength_init_mean: 0.0
+  strength_init_std: 0.2
+  factor_attention:
+    enabled: false
+    n_heads: 2
+    residual_scale: 0.1
+train:
+  batch_size: 512
+  steps: 100000
+  d_updates_per_g: 5
+  num_workers: 0
+  pin_memory: true
+  amp: false
+  grad_clip_coeff: 1.0
+  allocation_every_t: 1000
+  loss_type: wgan
+  reg_type: gp
+  reg_interval: 1
+  reg_weight: 10.0
+  ema_enabled: true
+  ema_decay: 0.999
+  log_every: 100
+  save_every: 2000
+  sample_rows_eval: -1
+  early_stopping: false
+  es_eval_every: 500
+  es_patience: 10
+  es_min_delta: 0.0
+  es_min_steps: 2000
+optim:
+  lr_g: 0.0002
+  lr_d: 0.0002
+  lr_coeff: 5.0e-05
+  betas:
+  - 0.5
+  - 0.9
+  weight_decay: 0.0
+gumbel:
+  tau_start: 1.0
+  tau_end: 0.2
+conditioning:
+  enabled: false
+  cond_loss_weight: 3.0
+  cond_loss_type: ce
+  cond_focal_gamma: 2.0
+  per_sample_condition: true
+  exclude_target_from_conditioning: false
+  group_sampling: uniform
+  category_sampling: uniform
+  target_group_boost: 1.0
+  eval_group_sampling: uniform
+  eval_category_sampling: empirical
+  eval_target_group_boost: 1.0
+regularization:
+  lambda_smooth: 0.001
+  lambda_gate_start: 0.0
+  lambda_gate: 0.001
+  lambda_gate_bin_start: 0.0
+  lambda_gate_bin: 0.001
+  lambda_decorr: 0.01
+  lambda_support_sparse_start: 0.0
+  lambda_support_sparse: 0.01
+  lambda_support_binary_start: 0.0
+  lambda_support_binary: 0.01
+  lambda_basis_entropy_start: 0.0
+  lambda_basis_entropy: 0.05
+  lambda_var: 1.0
+  lambda_rcm_l2: 0.0
+  reg_delay_frac: 0.0
+  gate_warmup_steps: auto
+  support_warmup_steps: auto
+  basis_warmup_steps: auto
+vae:
+  beta: 1
+  beta_zero_steps: 0
+  beta_warmup_steps: auto
+  encoder_hidden: 256
+  encoder_layers: 3
+  steps: 10000
+ddpm:
+  T: 1000
+  schedule: cosine
+  beta_start: 0.0001
+  beta_end: 0.02
+  t_dim: 128
+  steps: 100000
+  use_ddim: false
+  ddim_steps: 50
+  clip_quantile_low: 0.001
+  clip_quantile_high: 0.999
+  lr: 0.0002
+  adam_betas:
+  - 0.9
+  - 0.999
+  weight_decay: 0.0001
+tabddpm:
+  hidden_dim: 256
+  n_layers: 4
+  dropout: 0.05
+tvae:
+  embedding_dim: 128
+  compress_dims:
+  - 128
+  - 128
+  decompress_dims:
+  - 128
+  - 128
+  loss_factor: 2
+  l2scale: 1.0e-05
+  lr: 0.001
+  steps: 10000
+ctgan:
+  embedding_dim: 128
+  generator_dim:
+  - 256
+  - 256
+  discriminator_dim:
+  - 256
+  - 256
+  generator_lr: 0.0002
+  generator_decay: 1.0e-06
+  discriminator_lr: 0.0002
+  discriminator_decay: 1.0e-06
+  discriminator_steps: 1
+  log_frequency: true
+  pac: 10
+allocation:
+  ema_beta: 0.9
+  gate_off_threshold: 0.05
+  warmup_steps: null
+sampling:
+  sample_tau: 0.5
+  apply_gate_topk: false
+eval:
+  corr_on_all_dims: false
+  compute_sdmetrics: true
+  apply_gate_topk: false
+  tstr_enabled: true
+  utility_models:
+  - logreg
+  - mlp
+  - xgb
+  utility_random_state: 42
+  utility_mlp_hidden:
+  - 256
+  - 128
+  utility_mlp_batch_size: 256
+  utility_mlp_max_iter: 1000
+  utility_mlp_alpha: 0.0001
+  utility_mlp_learning_rate_init: 0.001
+  utility_mlp_early_stopping: true
+  utility_mlp_n_iter_no_change: 20
+  utility_xgb_n_estimators: 200
+  utility_xgb_learning_rate: 0.05
+  utility_xgb_max_depth: 6
+  utility_xgb_subsample: 0.8
+  utility_xgb_colsample_bytree: 0.8
+  utility_xgb_n_jobs: -1
+plotting:
+  max_features_in_support_heatmap: 80
+paper:
+  primary_models:
+  - fgkan_ctgan
+  - fgkan_tvae
+  - fgkan-TabDDPM
+  - ctgan
+  - tvae
+  - tabddpm
+  primary_metrics_cls:
+  - sdmetrics_overall
+  - corr_error
+  - marginal_cont_ks_mean
+  - marginal_cat_js_mean
+  - tstr_auc
+  - cond_sat_mean
+  primary_metrics_reg:
+  - sdmetrics_overall
+  - corr_error
+  - marginal_cont_ks_mean
+  - tstr_r2
+  - tstr_rmse
+  primary_metrics:
+  - sdmetrics_overall
+  - corr_error
+  - marginal_cont_ks_mean
+  - marginal_cat_js_mean
+  - tstr_auc
+  - tstr_r2
+  - cond_sat_mean
+  support_representative_model: fgkan_ctgan
+  support_datasets:
+  - bank_marketing
+  - house_sales
+  fidelity_datasets_cls:
+  - bank_marketing
+  fidelity_datasets_reg:
+  - house_sales
+  fidelity_models:
+  - fgkan_ctgan
+  - ctgan
+  - tvae
+  - tabddpm
+  classification_datasets:
+  - bank_marketing
+  - default_credit_card_clients
+  - diabetes_hospital
+  - covertype
+  - oulad
+  - amazon_access
+  regression_datasets:
+  - house_sales
+  - year_prediction_msd
+  - nyc_airbnb
+  main_distribution_columns:
+  - duration
+  - balance
+baselines:
+  sdv_epochs: 300
+  sdv_batch_size: 1020
+  ddpm_batch_size: 510

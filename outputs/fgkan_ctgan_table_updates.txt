@@ -1,7 +1,7 @@
 FGKAN-CTGAN table update
 Source used for the updated FGKAN-CTGAN row:
-- C:\Users\Administrator\Desktop\kan\outputs\paper_main_results.csv
-- C:\Users\Administrator\Desktop\kan\outputs\paper_full_results.csv
+- outputs/paper_main_results.csv
+- outputs/paper_full_results.csv
 
 Only the FGKAN-CTGAN / FG-CTGAN row is updated below. All other rows are kept exactly as provided.
 

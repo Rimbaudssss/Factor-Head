@@ -1,6 +1,6 @@
 """Shared TVAE-family training loop.
 
-Plain TVAE and FGKAN-TVAE share the same DataTransformer space,
+Plain TVAE and FG-TVAE share the same DataTransformer space,
 TVAE encoder, Gaussian reconstruction semantics, sigma clamp, and optimiser
 defaults. FG variants differ only in the decoder head plus FG-specific
 regularization.
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 import torch
 import torch.nn.functional as F
@@ -31,6 +31,7 @@ from .utils import (
     ensure_dir,
     get_device,
     maybe_max_cuda_memory,
+    resolve_split_seed,
     save_yaml,
     set_seed,
 )
@@ -56,9 +57,10 @@ def _save_vae_checkpoint(
 
 
 def _prepare_transformer_space(config: Dict, output_dir: Path, seed: int):
+    split_seed = resolve_split_seed(config)
     data_bundle = load_dataset(
         config["dataset"],
-        seed=seed,
+        seed=split_seed,
         preprocessing_cfg=config.get("preprocessing"),
     )
     train_df = data_bundle["train_df"]
@@ -126,7 +128,9 @@ def _train_tvae_family(config: Dict, output_dir: Path, expect_fg: bool) -> Dict:
     # Beta warmup: pure-AE phase followed by linear ramp to beta_target
     beta_zero_steps = int(config.get("vae", {}).get("beta_zero_steps", 0))
     beta_warmup_steps = resolve_warmup_steps(
-        config.get("vae", {}).get("beta_warmup_steps", 0), steps, default_frac=0.0,
+        config.get("vae", {}).get("beta_warmup_steps", 0),
+        steps,
+        default_frac=0.0,
     )
 
     lambda_smooth = float(reg_cfg.get("lambda_smooth", 0.0))
@@ -141,14 +145,22 @@ def _train_tvae_family(config: Dict, output_dir: Path, expect_fg: bool) -> Dict:
     lambda_support_binary_target = float(reg_cfg.get("lambda_support_binary", 0.0))
     lambda_basis_entropy_start = float(reg_cfg.get("lambda_basis_entropy_start", 0.0))
     lambda_basis_entropy_target = float(reg_cfg.get("lambda_basis_entropy", 0.0))
-    gate_warmup_steps = resolve_warmup_steps(reg_cfg.get("gate_warmup_steps"), steps, default_frac=0.2)
-    support_warmup_steps = resolve_warmup_steps(reg_cfg.get("support_warmup_steps"), steps, default_frac=0.2)
-    basis_warmup_steps = resolve_warmup_steps(reg_cfg.get("basis_warmup_steps"), steps, default_frac=0.2)
+    gate_warmup_steps = resolve_warmup_steps(
+        reg_cfg.get("gate_warmup_steps"), steps, default_frac=0.2
+    )
+    support_warmup_steps = resolve_warmup_steps(
+        reg_cfg.get("support_warmup_steps"), steps, default_frac=0.2
+    )
+    basis_warmup_steps = resolve_warmup_steps(
+        reg_cfg.get("basis_warmup_steps"), steps, default_frac=0.2
+    )
     # Curriculum learning: delay interpretability regularization
     reg_delay_frac = float(reg_cfg.get("reg_delay_frac", 0.0))
     reg_delay_steps = int(steps * reg_delay_frac)
     lambda_rcm_l2 = float(reg_cfg.get("lambda_rcm_l2", 0.0))
-    support_tau_start = float(config["model"].get("support_tau_start", config["model"].get("support_tau", 0.5)))
+    support_tau_start = float(
+        config["model"].get("support_tau_start", config["model"].get("support_tau", 0.5))
+    )
     support_tau_final = float(config["model"].get("support_tau_final", support_tau_start))
     support_tau_anneal_steps = int(config["model"].get("support_tau_anneal_steps", 0))
 
@@ -169,10 +181,21 @@ def _train_tvae_family(config: Dict, output_dir: Path, expect_fg: bool) -> Dict:
                 del _real_cont
 
     log_fields = [
-        "step", "loss", "recon_loss", "kl_loss", "reg_total",
-        "reg_smooth", "reg_gate", "reg_gate_bin", "reg_decorr",
-        "reg_support_sparse", "reg_support_binary", "reg_basis_entropy",
-        "time", "rows_per_sec", "max_cuda_mem_mb",
+        "step",
+        "loss",
+        "recon_loss",
+        "kl_loss",
+        "reg_total",
+        "reg_smooth",
+        "reg_gate",
+        "reg_gate_bin",
+        "reg_decorr",
+        "reg_support_sparse",
+        "reg_support_binary",
+        "reg_basis_entropy",
+        "time",
+        "rows_per_sec",
+        "max_cuda_mem_mb",
     ]
     logger = CSVLogger(output_dir / "train_log.csv", fieldnames=log_fields)
     save_yaml(config, output_dir / "config.yaml")
@@ -217,7 +240,10 @@ def _train_tvae_family(config: Dict, output_dir: Path, expect_fg: bool) -> Dict:
                 beta = 0.0
             elif beta_warmup_steps > 0:
                 beta = linear_warmup(
-                    step - beta_zero_steps, beta_warmup_steps, 0.0, beta_target,
+                    step - beta_zero_steps,
+                    beta_warmup_steps,
+                    0.0,
+                    beta_target,
                 )
             else:
                 beta = beta_target
@@ -235,25 +261,44 @@ def _train_tvae_family(config: Dict, output_dir: Path, expect_fg: bool) -> Dict:
             )
 
             anneal_total = support_tau_anneal_steps if support_tau_anneal_steps > 0 else steps
-            support_tau_t = _linear_tau(step, anneal_total, tau_start=support_tau_start, tau_end=support_tau_final)
+            support_tau_t = _linear_tau(
+                step, anneal_total, tau_start=support_tau_start, tau_end=support_tau_final
+            )
             if hasattr(model.decoder, "support_tau"):
                 model.decoder.support_tau = support_tau_t
 
             # Curriculum learning: shift warmup past the delay period
             reg_step = max(0, step - reg_delay_steps)
-            lambda_gate_t = linear_warmup(reg_step, gate_warmup_steps, lambda_gate_start, lambda_gate_target)
-            lambda_gate_bin_t = linear_warmup(reg_step, gate_warmup_steps, lambda_gate_bin_start, lambda_gate_bin_target)
+            lambda_gate_t = linear_warmup(
+                reg_step, gate_warmup_steps, lambda_gate_start, lambda_gate_target
+            )
+            lambda_gate_bin_t = linear_warmup(
+                reg_step, gate_warmup_steps, lambda_gate_bin_start, lambda_gate_bin_target
+            )
             lambda_support_sparse_t = linear_warmup(
-                reg_step, support_warmup_steps, lambda_support_sparse_start, lambda_support_sparse_target
+                reg_step,
+                support_warmup_steps,
+                lambda_support_sparse_start,
+                lambda_support_sparse_target,
             )
             lambda_support_binary_t = linear_warmup(
-                reg_step, support_warmup_steps, lambda_support_binary_start, lambda_support_binary_target
+                reg_step,
+                support_warmup_steps,
+                lambda_support_binary_start,
+                lambda_support_binary_target,
             )
             lambda_basis_entropy_t = linear_warmup(
-                reg_step, basis_warmup_steps, lambda_basis_entropy_start, lambda_basis_entropy_target
+                reg_step,
+                basis_warmup_steps,
+                lambda_basis_entropy_start,
+                lambda_basis_entropy_target,
             )
             # Smooth / decorr also delayed (binary on/off after delay)
-            smooth_eff = (lambda_smooth if getattr(model.decoder, "supports_smoothness", False) else 0.0) if step >= reg_delay_steps else 0.0
+            smooth_eff = (
+                (lambda_smooth if getattr(model.decoder, "supports_smoothness", False) else 0.0)
+                if step >= reg_delay_steps
+                else 0.0
+            )
             decorr_eff = lambda_decorr if step >= reg_delay_steps else 0.0
 
             aux = out["aux"]
@@ -284,10 +329,9 @@ def _train_tvae_family(config: Dict, output_dir: Path, expect_fg: bool) -> Dict:
             if _real_cont_means is not None:
                 fake_cont_means = out["cont_raw"].mean(dim=0)
                 fake_cont_stds = out["cont_raw"].std(dim=0).clamp(min=1e-6)
-                loss_stats = (
-                    _lambda_stats_mean * F.mse_loss(fake_cont_means, _real_cont_means)
-                    + _lambda_stats_std * F.mse_loss(fake_cont_stds, _real_cont_stds)
-                )
+                loss_stats = _lambda_stats_mean * F.mse_loss(
+                    fake_cont_means, _real_cont_means
+                ) + _lambda_stats_std * F.mse_loss(fake_cont_stds, _real_cont_stds)
                 total_loss = total_loss + loss_stats
 
             recon_loss_value = float(info["recon_total"])
@@ -350,7 +394,9 @@ def _train_tvae_family(config: Dict, output_dir: Path, expect_fg: bool) -> Dict:
                     f"elapsed={elapsed:.1f}s rows_per_sec={rps:.0f}\n"
                 )
 
-        if step % int(train_cfg.get("save_every", 5000)) == 0 and train_cfg.get("save_checkpoint", True):
+        if step % int(train_cfg.get("save_every", 5000)) == 0 and train_cfg.get(
+            "save_checkpoint", True
+        ):
             _save_vae_checkpoint(
                 output_dir / "checkpoint_step.pt",
                 step,

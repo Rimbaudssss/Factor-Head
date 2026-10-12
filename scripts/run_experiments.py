@@ -1,3 +1,5 @@
+"""Train or evaluate FG variants and their parent-backbone baselines."""
+
 import argparse
 import copy
 import csv
@@ -10,30 +12,55 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.make_tables import generate_tables
+from src.naming import FG_TABDDPM, model_name_aliases, normalize_model_name
 from src.data import load_dataset, resolve_preprocessing_family, FAMILY_PREPROCESSING_DEFAULTS
 from src.eval import evaluate_fgvae, evaluate_fgddpm, evaluate_tvae
 from src.train_ddpm import train_fgddpm
 from src.train_ctgan import train_ctgan, evaluate_ctgan
 from src.train_tvae import train_tvae, train_fgvae
-from src.utils import flatten_metrics, load_yaml, merge_dict, save_yaml
+from src.utils import (
+    flatten_metrics,
+    get_git_commit,
+    load_yaml,
+    merge_dict,
+    resolve_split_seed,
+    save_yaml,
+    stable_config_hash,
+    stable_config_family_hash,
+)
 
 
-FGKAN_TABDDPM = "fgkan-TabDDPM"
+# Kept for scripts and notebooks that import the historical constant.
+FGKAN_TABDDPM = FG_TABDDPM
 
 
 def canonical_model_name(model_name: str) -> str:
-    key = str(model_name).strip()
-    lowered = key.lower()
-    legacy_key = "fgkan" + "_ddpm"
-    if lowered in {"fgkan-tabddpm", "fgkantabddpm", legacy_key}:
-        return FGKAN_TABDDPM
-    return lowered
+    """Normalize public model names, including historical aliases."""
+    return normalize_model_name(model_name)
+
+
+def resolve_run_dir(
+    output_root: Path,
+    dataset_name: str,
+    model_name: str,
+    seed: int,
+    evaluate_only: bool = False,
+) -> Path:
+    """Use canonical paths for new runs and allow archived evaluation paths."""
+    canonical = canonical_model_name(model_name)
+    canonical_dir = output_root / dataset_name / canonical / str(seed)
+    if evaluate_only:
+        for alias in model_name_aliases(canonical):
+            candidate = output_root / dataset_name / alias / str(seed)
+            if (candidate / "config.yaml").is_file():
+                return candidate
+    return canonical_dir
 
 
 SUPPORTED_MODELS = {
-    "fgkan_ctgan",
-    "fgkan_tvae",
-    FGKAN_TABDDPM,
+    "fg_ctgan",
+    "fg_tvae",
+    FG_TABDDPM,
     "ctgan",
     "tabddpm",
     "tvae",
@@ -41,11 +68,11 @@ SUPPORTED_MODELS = {
 
 _NATIVE_EVAL_ONLY_PREP_MODELS = {
     "ctgan",
-    "fgkan_ctgan",
+    "fg_ctgan",
     "tvae",
-    "fgkan_tvae",
+    "fg_tvae",
     "tabddpm",
-    FGKAN_TABDDPM,
+    FG_TABDDPM,
 }
 
 
@@ -58,21 +85,37 @@ def _cleanup_checkpoints(output_dir: Path) -> None:
 
 
 def parse_args():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Train or evaluate FG and parent-backbone models.")
     parser.add_argument("--config", type=str, required=True)
-    parser.add_argument("--datasets_config", type=str, default=str(ROOT / "configs" / "datasets.yaml"))
+    parser.add_argument(
+        "--datasets_config", type=str, default=str(ROOT / "configs" / "datasets.yaml")
+    )
     parser.add_argument("--dataset", type=str, required=True)
     parser.add_argument("--seeds", type=int, nargs="+", default=[0])
-    parser.add_argument("--models", type=str, nargs="+", default=["fgkan_ctgan"])
+    parser.add_argument(
+        "--models",
+        type=str,
+        nargs="+",
+        default=["fg_ctgan"],
+        help="Models: fg_ctgan, fg_tvae, fg_ddpm, ctgan, tvae, tabddpm (legacy aliases accepted).",
+    )
     parser.add_argument("--evaluate_only", action="store_true")
     parser.add_argument("--checkpoint_path", type=str, default=None)
-    parser.add_argument("--export_tables", action="store_true", help="Export mean±std CSV/Markdown/LaTeX tables.")
+    parser.add_argument(
+        "--export_tables",
+        action="store_true",
+        help="Export mean +/- std CSV/Markdown/LaTeX tables.",
+    )
     return parser.parse_args()
 
 
 def build_config(base_cfg: Dict, datasets_cfg: Dict, dataset_name: str, seed: int) -> Dict:
     cfg = copy.deepcopy(base_cfg)
-    datasets_section = datasets_cfg.get("datasets") if isinstance(datasets_cfg.get("datasets"), dict) else datasets_cfg
+    datasets_section = (
+        datasets_cfg.get("datasets")
+        if isinstance(datasets_cfg.get("datasets"), dict)
+        else datasets_cfg
+    )
     if datasets_section and dataset_name in datasets_section:
         cfg["dataset"] = merge_dict(cfg["dataset"], datasets_section[dataset_name])
     cfg["dataset"]["name"] = dataset_name
@@ -80,10 +123,10 @@ def build_config(base_cfg: Dict, datasets_cfg: Dict, dataset_name: str, seed: in
     return cfg
 
 
-def append_results(results_path: Path, rows: List[Dict]) -> None:
+def append_results(results_path: Path, rows: List[Dict], append: bool = True) -> None:
     results_path.parent.mkdir(parents=True, exist_ok=True)
     existing_rows: List[Dict] = []
-    if results_path.exists():
+    if append and results_path.exists():
         with results_path.open("r", newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
             existing_rows = list(reader)
@@ -92,9 +135,14 @@ def append_results(results_path: Path, rows: List[Dict]) -> None:
     ordered_keys = []
     for idx, row in enumerate(all_rows):
         if {"dataset", "model", "seed"}.issubset(row.keys()):
-            key = (str(row.get("dataset")), str(row.get("model")), str(row.get("seed")))
+            key = (
+                str(row.get("dataset")),
+                str(row.get("model")),
+                str(row.get("seed")),
+                str(row.get("config_hash", "")),
+            )
         else:
-            key = ("__row__", str(idx), "")
+            key = ("__row__", str(idx), "", "")
         if key not in keyed_rows:
             ordered_keys.append(key)
         keyed_rows[key] = row
@@ -113,18 +161,16 @@ def append_results(results_path: Path, rows: List[Dict]) -> None:
 def _apply_internal_model_variant(cfg: Dict, model_name: str) -> Dict:
     model_name = canonical_model_name(model_name)
     if model_name not in SUPPORTED_MODELS:
-        raise ValueError(f"Unsupported model '{model_name}'. Supported models: {sorted(SUPPORTED_MODELS)}")
+        raise ValueError(
+            f"Unsupported model '{model_name}'. Supported models: {sorted(SUPPORTED_MODELS)}"
+        )
     cfg = copy.deepcopy(cfg)
     cfg.setdefault("model", {})
     cfg.setdefault("conditioning", {})
     cfg["model"]["dynamic_gate"] = False
     cfg["model"]["disable_allocation"] = True
-    if model_name == "fgkan_ctgan":
-        cfg["model"]["variant"] = "fgkan"
-    elif model_name == "fgkan_tvae":
-        cfg["model"]["variant"] = "fgkan"
-    elif model_name == FGKAN_TABDDPM:
-        cfg["model"]["variant"] = "fgkan"
+    if model_name in {"fg_ctgan", "fg_tvae", FG_TABDDPM}:
+        cfg["model"]["variant"] = "fg"
     elif model_name == "tabddpm":
         cfg["model"]["variant"] = "tabddpm"
     elif model_name == "tvae":
@@ -133,7 +179,9 @@ def _apply_internal_model_variant(cfg: Dict, model_name: str) -> Dict:
     return cfg
 
 
-def run_one(cfg: Dict, model_name: str, output_dir: Path, evaluate_only: bool, checkpoint_path: str = None) -> Dict:
+def run_one(
+    cfg: Dict, model_name: str, output_dir: Path, evaluate_only: bool, checkpoint_path: str = None
+) -> Dict:
     output_dir.mkdir(parents=True, exist_ok=True)
     model_name = canonical_model_name(model_name)
     config_path = output_dir / "config.yaml"
@@ -170,7 +218,7 @@ def run_one(cfg: Dict, model_name: str, output_dir: Path, evaluate_only: bool, c
         if evaluate_only:
             dataset_bundle = load_dataset(
                 cfg["dataset"],
-                seed=int(cfg["project"]["seed"]),
+                seed=resolve_split_seed(cfg),
                 preprocessing_cfg=cfg.get("preprocessing"),
             )
             ckpt = Path(checkpoint_path) if checkpoint_path else (output_dir / "checkpoint.pt")
@@ -195,12 +243,12 @@ def run_one(cfg: Dict, model_name: str, output_dir: Path, evaluate_only: bool, c
             _cleanup_checkpoints(output_dir)
         return metrics
 
-    if model_name == "fgkan_tvae":
+    if model_name == "fg_tvae":
         vae_use_ema = bool(cfg.get("train", {}).get("ema_enabled", False))
         if evaluate_only:
             dataset_bundle = load_dataset(
                 cfg["dataset"],
-                seed=int(cfg["project"]["seed"]),
+                seed=resolve_split_seed(cfg),
                 preprocessing_cfg=cfg.get("preprocessing"),
             )
             ckpt = Path(checkpoint_path) if checkpoint_path else (output_dir / "checkpoint.pt")
@@ -227,11 +275,11 @@ def run_one(cfg: Dict, model_name: str, output_dir: Path, evaluate_only: bool, c
             _cleanup_checkpoints(output_dir)
         return metrics
 
-    if model_name in {FGKAN_TABDDPM, "tabddpm"}:
+    if model_name in {FG_TABDDPM, "tabddpm"}:
         if evaluate_only:
             dataset_bundle = load_dataset(
                 cfg["dataset"],
-                seed=int(cfg["project"]["seed"]),
+                seed=resolve_split_seed(cfg),
                 preprocessing_cfg=cfg.get("preprocessing"),
             )
             ckpt = Path(checkpoint_path) if checkpoint_path else (output_dir / "checkpoint.pt")
@@ -258,12 +306,12 @@ def run_one(cfg: Dict, model_name: str, output_dir: Path, evaluate_only: bool, c
             _cleanup_checkpoints(output_dir)
         return metrics
 
-    if model_name in {"ctgan", "fgkan_ctgan"}:
+    if model_name in {"ctgan", "fg_ctgan"}:
         cfg["_model_name"] = model_name
         if evaluate_only:
             dataset_bundle = load_dataset(
                 cfg["dataset"],
-                seed=int(cfg["project"]["seed"]),
+                seed=resolve_split_seed(cfg),
                 preprocessing_cfg=cfg.get("preprocessing"),
             )
             ckpt = Path(checkpoint_path) if checkpoint_path else (output_dir / "checkpoint.pt")
@@ -284,17 +332,24 @@ def run_one(cfg: Dict, model_name: str, output_dir: Path, evaluate_only: bool, c
         metrics["train_wall_clock_sec"] = train_info["train_wall_clock_sec"]
         metrics["rows_per_sec"] = train_info["rows_per_sec"]
         metrics["max_cuda_mem_mb"] = train_info["max_cuda_mem_mb"]
+        metrics["target_steps"] = train_info.get("target_steps")
+        metrics["actual_steps"] = train_info.get("actual_steps")
+        metrics["training_device"] = train_info.get("device")
         if not cfg.get("train", {}).get("save_checkpoint", True):
             _cleanup_checkpoints(output_dir)
         return metrics
 
-    raise ValueError(f"Unsupported model '{model_name}'. Supported models: {sorted(SUPPORTED_MODELS)}")
+    raise ValueError(
+        f"Unsupported model '{model_name}'. Supported models: {sorted(SUPPORTED_MODELS)}"
+    )
 
 
 def main():
     args = parse_args()
     base_cfg = load_yaml(Path(args.config))
-    datasets_cfg = load_yaml(Path(args.datasets_config)) if Path(args.datasets_config).exists() else {}
+    datasets_cfg = (
+        load_yaml(Path(args.datasets_config)) if Path(args.datasets_config).exists() else {}
+    )
 
     output_root = ROOT / str(base_cfg["project"].get("output_root", "outputs"))
     results_path = output_root / "results.csv"
@@ -304,7 +359,9 @@ def main():
         cfg = build_config(base_cfg, datasets_cfg, dataset_name=args.dataset, seed=seed)
         for raw_model_name in args.models:
             model_name = canonical_model_name(raw_model_name)
-            run_dir = output_root / args.dataset / model_name / str(seed)
+            run_dir = resolve_run_dir(
+                output_root, args.dataset, model_name, seed, evaluate_only=args.evaluate_only
+            )
             try:
                 metrics = run_one(
                     cfg=cfg,
@@ -316,14 +373,24 @@ def main():
             except Exception as e:
                 metrics = {"failed": 1.0, "error": str(e)}
 
+            recorded_cfg = (
+                load_yaml(run_dir / "config.yaml") if (run_dir / "config.yaml").exists() else cfg
+            )
             row = {
                 "dataset": args.dataset,
                 "model": model_name,
                 "seed": seed,
+                "init_seed": int(seed),
+                "split_seed": int(resolve_split_seed(cfg)),
+                "config_hash": stable_config_hash(recorded_cfg),
+                "config_family_hash": stable_config_family_hash(recorded_cfg),
+                "git_commit": get_git_commit(ROOT),
                 **flatten_metrics("", metrics),
             }
             rows.append(row)
-            print(f"[done] dataset={args.dataset} model={model_name} seed={seed} metrics_keys={len(metrics)}")
+            print(
+                f"[done] dataset={args.dataset} model={model_name} seed={seed} metrics_keys={len(metrics)}"
+            )
 
     append_results(results_path, rows)
     if args.export_tables:

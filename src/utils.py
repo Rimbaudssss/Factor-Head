@@ -1,6 +1,9 @@
 import csv
+import copy
+import hashlib
 import json
 import math
+import subprocess
 import random
 import time
 from dataclasses import dataclass
@@ -75,6 +78,56 @@ def get_device(device_cfg: str = "auto") -> torch.device:
     if device_cfg == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
     return torch.device(device_cfg)
+
+
+def resolve_split_seed(config: Dict[str, Any]) -> int:
+    """Resolve the data-split seed independently from model initialization.
+
+    Legacy configurations used ``project.seed`` for both operations.  A
+    formal multi-seed benchmark should set ``project.split_seed`` once and
+    vary only ``project.seed``/``project.init_seed``; the fallback preserves
+    backwards compatibility for existing run configs.
+    """
+    project_cfg = config.get("project", {})
+    if project_cfg.get("split_seed") is not None:
+        return int(project_cfg["split_seed"])
+    return int(project_cfg.get("seed", 0))
+
+
+def stable_config_hash(config: Dict[str, Any], length: int = 16) -> str:
+    """Return a stable identity for a fully resolved experiment config."""
+    payload = json.dumps(
+        config,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        default=str,
+    ).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    return digest[: max(8, int(length))]
+
+
+def stable_config_family_hash(config: Dict[str, Any], length: int = 16) -> str:
+    """Hash a resolved protocol while ignoring only initialization identity."""
+    canonical = copy.deepcopy(config)
+    project_cfg = canonical.setdefault("project", {})
+    project_cfg.pop("seed", None)
+    project_cfg.pop("init_seed", None)
+    return stable_config_hash(canonical, length=length)
+
+
+def get_git_commit(repo_root: Optional[Path] = None) -> str:
+    """Return the current commit id, or ``"unknown"`` outside a git checkout."""
+    cwd = str(repo_root) if repo_root is not None else None
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=cwd,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
 
 
 class CSVLogger:
@@ -209,7 +262,7 @@ def load_checkpoint(path: Path, map_location: str = "cpu") -> Dict[str, Any]:
 def maybe_max_cuda_memory() -> float:
     if not torch.cuda.is_available():
         return 0.0
-    return torch.cuda.max_memory_allocated() / (1024 ** 2)
+    return torch.cuda.max_memory_allocated() / (1024**2)
 
 
 def safe_mean(values: Iterable[float]) -> float:

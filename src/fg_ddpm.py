@@ -1,4 +1,4 @@
-"""FGKAN-TabDDPM: Factorized Denoising Diffusion with FG structured denoiser.
+"""FG-TabDDPM: Factorized Denoising Diffusion with FG structured denoiser.
 
 Provides:
 * :class:`GaussianDiffusion`   -- Forward diffusion schedule (linear beta).
@@ -10,18 +10,23 @@ Provides:
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .fg_core import FGDecoderBase, build_decoder_from_config, build_mlp
+from .fg_core import FGDecoderBase, build_decoder_from_config
+from .naming import normalize_variant
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 # ------------------------------------------------------------------ #
 #  Gaussian diffusion schedule                                        #
 # ------------------------------------------------------------------ #
+
 
 class GaussianDiffusion:
     """Gaussian diffusion with linear or cosine beta schedule.
@@ -45,7 +50,7 @@ class GaussianDiffusion:
             steps = torch.arange(T + 1, dtype=torch.float64)
             f = torch.cos((steps / T + cosine_s) / (1.0 + cosine_s) * (math.pi / 2.0)) ** 2
             alpha_bar = f / f[0]
-            alpha_bar = alpha_bar[:T]                       # [T]
+            alpha_bar = alpha_bar[:T]  # [T]
             alpha_bar_prev = torch.cat([torch.ones(1, dtype=torch.float64), alpha_bar[:-1]])
             betas = (1.0 - alpha_bar / alpha_bar_prev).clamp(max=0.999)
             alphas = 1.0 - betas
@@ -65,18 +70,21 @@ class GaussianDiffusion:
         self.posterior_log_variance_clipped = torch.log(
             torch.clamp(self.posterior_variance, min=1e-20)
         ).float()
-        self.posterior_mean_coef1 = (
-            betas * alpha_bar_prev.sqrt() / (1.0 - alpha_bar)
-        ).float()
+        self.posterior_mean_coef1 = (betas * alpha_bar_prev.sqrt() / (1.0 - alpha_bar)).float()
         self.posterior_mean_coef2 = (
             (1.0 - alpha_bar_prev) * alphas.sqrt() / (1.0 - alpha_bar)
         ).float()
 
     def to(self, device: torch.device) -> "GaussianDiffusion":
         for attr in [
-            "betas", "alphas", "alpha_bar", "sqrt_alpha_bar",
-            "sqrt_one_minus_alpha_bar", "posterior_variance",
-            "posterior_log_variance_clipped", "posterior_mean_coef1",
+            "betas",
+            "alphas",
+            "alpha_bar",
+            "sqrt_alpha_bar",
+            "sqrt_one_minus_alpha_bar",
+            "posterior_variance",
+            "posterior_log_variance_clipped",
+            "posterior_mean_coef1",
             "posterior_mean_coef2",
         ]:
             setattr(self, attr, getattr(self, attr).to(device))
@@ -93,7 +101,7 @@ class GaussianDiffusion:
         """Sample x_t ~ q(x_t|x_0) and return (x_t, noise)."""
         if noise is None:
             noise = torch.randn_like(x_0)
-        sqrt_ab = self.sqrt_alpha_bar[t].unsqueeze(-1)           # [B,1]
+        sqrt_ab = self.sqrt_alpha_bar[t].unsqueeze(-1)  # [B,1]
         sqrt_omab = self.sqrt_one_minus_alpha_bar[t].unsqueeze(-1)
         x_t = sqrt_ab * x_0 + sqrt_omab * noise
         return x_t, noise
@@ -101,7 +109,10 @@ class GaussianDiffusion:
     # ---- reverse posterior q(x_{t-1}|x_t, x_0) ----
 
     def q_posterior_mean_variance(
-        self, x_0: torch.Tensor, x_t: torch.Tensor, t: torch.Tensor,
+        self,
+        x_0: torch.Tensor,
+        x_t: torch.Tensor,
+        t: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         c1 = self.posterior_mean_coef1[t].unsqueeze(-1)
         c2 = self.posterior_mean_coef2[t].unsqueeze(-1)
@@ -110,7 +121,10 @@ class GaussianDiffusion:
         return mean, log_var
 
     def predict_x0_from_eps(
-        self, x_t: torch.Tensor, t: torch.Tensor, eps: torch.Tensor,
+        self,
+        x_t: torch.Tensor,
+        t: torch.Tensor,
+        eps: torch.Tensor,
     ) -> torch.Tensor:
         sqrt_ab = self.sqrt_alpha_bar[t].unsqueeze(-1)
         sqrt_omab = self.sqrt_one_minus_alpha_bar[t].unsqueeze(-1)
@@ -120,6 +134,7 @@ class GaussianDiffusion:
 # ------------------------------------------------------------------ #
 #  Sinusoidal timestep embedding                                      #
 # ------------------------------------------------------------------ #
+
 
 class SinusoidalTimestepEmbedding(nn.Module):
     """Fixed sinusoidal embedding + learnable projection."""
@@ -148,6 +163,7 @@ class SinusoidalTimestepEmbedding(nn.Module):
 # ------------------------------------------------------------------ #
 #  FG Denoiser                                                        #
 # ------------------------------------------------------------------ #
+
 
 class FGDDPMDenoiser(nn.Module):
     """Denoiser that predicts noise eps given (x_t, t, cond).
@@ -217,7 +233,7 @@ class FGDDPMDenoiser(nn.Module):
         t_emb = self.t_embed(t)
 
         # FiLM conditioning: timestep → (gamma, beta) in factor space
-        u_cond = self.t_to_u(t_emb)            # [B, 2 * m_factors]
+        u_cond = self.t_to_u(t_emb)  # [B, 2 * m_factors]
 
         # Decoder input: features (+ optional cond), WITHOUT t_emb.
         # The trunk compresses only feature-level information;
@@ -244,6 +260,7 @@ class FGDDPMDenoiser(nn.Module):
 # ------------------------------------------------------------------ #
 #  Full DDPM model                                                    #
 # ------------------------------------------------------------------ #
+
 
 class FGDDPMModel(nn.Module):
     """Factorized DDPM = GaussianDiffusion + FG Denoiser.
@@ -326,6 +343,7 @@ class FGDDPMModel(nn.Module):
     def set_data_stats(self, x_train: "np.ndarray | torch.Tensor") -> None:
         """Compute and register per-dimension mean/std from training data."""
         import numpy as np
+
         if isinstance(x_train, torch.Tensor):
             x_np = x_train.detach().cpu().numpy()
         else:
@@ -383,6 +401,7 @@ class FGDDPMModel(nn.Module):
         if self._mixed_mode:
             # Mixed mode returns (loss, info_dict, aux) — caller must use these directly
             from .mixed_diffusion import mixed_forward_and_loss
+
             total_loss, info, aux = mixed_forward_and_loss(self, x_0, cond=cond)
             return {
                 "mixed_loss": total_loss,
@@ -418,6 +437,7 @@ class FGDDPMModel(nn.Module):
         """
         if self._mixed_mode:
             from .mixed_diffusion import mixed_sample
+
             return mixed_sample(self, n, device, cond=cond)
         # Pure Gaussian mode
         d_out = self.denoiser.d_out
@@ -471,7 +491,7 @@ class FGDDPMModel(nn.Module):
             x_0_pred = (x - (1.0 - ab_cur).sqrt() * eps_pred) / ab_cur.sqrt().clamp(min=1e-8)
             x_0_pred = self._clip_x0(x_0_pred)
             sigma = eta * ((1 - ab_next) / (1 - ab_cur) * (1 - ab_cur / ab_next)).sqrt()
-            dir_xt = (1 - ab_next - sigma ** 2).clamp(min=0).sqrt() * eps_pred
+            dir_xt = (1 - ab_next - sigma**2).clamp(min=0).sqrt() * eps_pred
             x = ab_next.sqrt() * x_0_pred + dir_xt
             if eta > 0 and t_next > 0:
                 x = x + sigma * torch.randn_like(x)
@@ -535,12 +555,31 @@ class FGDDPMModel(nn.Module):
 #  Config-driven builder                                              #
 # ------------------------------------------------------------------ #
 
+
+def resolve_ddpm_condition_dim(config: Dict, metadata, variant: str) -> int:
+    """Resolve the conditioning width shared by both paired DDPM variants.
+
+    Conditioning is an experiment-level protocol choice, not a property of
+    the denoiser family.  Therefore plain TabDDPM and FG-TabDDPM receive the
+    same conditioning width whenever they are compared under the same config.
+
+    ``ddpm_legacy_variant_specific_dim`` is an explicit compatibility escape
+    hatch for loading checkpoints produced before the paired protocol was
+    introduced.  New experiments should leave it disabled.
+    """
+    cond_cfg = config.get("conditioning", {}) or {}
+    enabled = bool(cond_cfg.get("enabled", False))
+    if bool(cond_cfg.get("ddpm_legacy_variant_specific_dim", False)):
+        return 0 if str(variant).lower() == "tabddpm" else int(metadata.cat_dim)
+    return int(metadata.cat_dim) if enabled else 0
+
+
 def build_ddpm_from_config(
     config: Dict,
     preprocessor,
     device: torch.device,
 ) -> FGDDPMModel:
-    """Build FGKAN-TabDDPM or plain TabDDPM from experiment config.
+    """Build FG-TabDDPM or plain TabDDPM from experiment config.
 
     When ``config["model"]["variant"]`` is ``"tabddpm"`` the plain
     :class:`TabDDPMDenoiser` is used instead of an FG decoder.
@@ -553,20 +592,17 @@ def build_ddpm_from_config(
     d_in = meta.encoded_dim
     t_dim = int(ddpm_cfg.get("t_dim", 128))
 
-    variant = str(mcfg.get("variant", "fgkan")).lower()
+    variant = normalize_variant(mcfg.get("variant", "fg"))
 
-    # Paper-faithful TabDDPM: no class conditioning in the denoiser (cond_dim=0).
-    # The original TabDDPM paper does not feed a conditioning vector to the MLP;
-    # class information enters only through the input features.
-    # FG variants use conditioning for the C-Gate mechanism.
-    if variant == "tabddpm":
-        cond_dim = 0
-    else:
-        cond_dim = meta.cat_dim
+    # Paired protocol: conditioning is either enabled for both denoisers or
+    # disabled for both.  This keeps the backbone comparison attributable to
+    # the response head rather than to unequal side information.
+    cond_dim = resolve_ddpm_condition_dim(config, meta, variant)
 
     if variant == "tabddpm":
         # Plain MLP denoiser — import lazily to avoid circular deps at module level
         from .ddpm_plain import TabDDPMDenoiser
+
         plain_cfg = config.get("tabddpm", {})
         denoiser = TabDDPMDenoiser(
             d_in=d_in,
@@ -578,13 +614,16 @@ def build_ddpm_from_config(
             dropout=float(plain_cfg.get("dropout", 0.0)),
         )
     else:
-        # FGKAN decoder.
+        # FG decoder.
         # Decoder input = features + optional cond (NO t_emb).
         # Timestep info enters via FiLM on the factor vector u.
         decoder_input_dim = d_in + cond_dim
         decoder = build_decoder_from_config(
-            config, preprocessor, device=torch.device("cpu"),
+            config,
+            preprocessor,
+            device=torch.device("cpu"),
             input_dim=decoder_input_dim,
+            cond_dim_override=cond_dim,
         )
         denoiser = FGDDPMDenoiser(decoder=decoder, d_in=d_in, t_dim=t_dim)
 
@@ -593,7 +632,10 @@ def build_ddpm_from_config(
     beta_end = float(ddpm_cfg.get("beta_end", 0.02))
     schedule = str(ddpm_cfg.get("schedule", "cosine"))
     diffusion = GaussianDiffusion(
-        T=T, beta_start=beta_start, beta_end=beta_end, schedule=schedule,
+        T=T,
+        beta_start=beta_start,
+        beta_end=beta_end,
+        schedule=schedule,
     )
     diffusion.to(device)
 

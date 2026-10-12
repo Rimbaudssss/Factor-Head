@@ -1,21 +1,24 @@
 """CTGAN-aligned core components.
 
 Re-exports CTGAN's own DataTransformer, DataSampler, Discriminator, and
-Generator so that ``ctgan`` and ``fgkan_ctgan`` share **identical** data
+Generator so that ``ctgan`` and ``fg_ctgan`` share **identical** data
 pipelines, conditional sampling, and discriminator architecture.
 
-Nothing in this file is original — every component is either a direct
-re-export or a line-for-line replica of the ``ctgan`` package internals.
+Includes an optional TabularPreprocessor adapter for controlled encoding
+comparisons.  Native CTGAN components are imported from the ``ctgan`` package.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 # ------------------------------------------------------------------ #
 #  Direct re-exports from the ``ctgan`` package                       #
@@ -37,6 +40,7 @@ from ctgan.synthesizers.ctgan import (  # noqa: F401
 #  Helpers                                                            #
 # ------------------------------------------------------------------ #
 
+
 def ctgan_discrete_columns(preprocessor) -> List[str]:
     """Extract discrete (categorical) column names from our preprocessor.
 
@@ -44,6 +48,7 @@ def ctgan_discrete_columns(preprocessor) -> List[str]:
     so that CTGAN's BayesianGMM is applied only to truly continuous columns.
     """
     from src.metrics import _original_categorical_cols
+
     return sorted(_original_categorical_cols(preprocessor))
 
 
@@ -70,12 +75,14 @@ def build_ctgan_feature_specs(
     for col_info in transformer._column_transform_info_list:
         col_name = col_info.column_name
         total_dim = col_info.output_dimensions
-        scalar_dim = sum(
-            si.dim for si in col_info.output_info if si.activation_fn == "tanh"
+        scalar_dim = sum(si.dim for si in col_info.output_info if si.activation_fn == "tanh")
+        feature_specs.append(
+            SimpleNamespace(
+                name=col_name,
+                output_dim=total_dim,
+                scalar_dim=scalar_dim,
+            )
         )
-        feature_specs.append(SimpleNamespace(
-            name=col_name, output_dim=total_dim, scalar_dim=scalar_dim,
-        ))
 
         for span_info in col_info.output_info:
             if span_info.activation_fn == "tanh":
@@ -96,7 +103,7 @@ class TabularCTGANTransformer:
 
     The native CTGAN transformer uses a Bayesian-GMM mode indicator for every
     continuous column.  This wrapper keeps the CTGAN training loop, sampler,
-    activations, discriminator, and FGKAN generator intact, but replaces that
+    activations, discriminator, and FG generator intact, but replaces that
     encoder with the project's quantile ``TabularPreprocessor``.
     """
 
@@ -243,30 +250,33 @@ class DataTransformerAdapter:
             # Compute encoded_indices for this feature
             col_info = transformer._column_transform_info_list[idx]
             col_start = sum(
-                ci.output_dimensions
-                for ci in transformer._column_transform_info_list[:idx]
+                ci.output_dimensions for ci in transformer._column_transform_info_list[:idx]
             )
             enc_indices = list(range(col_start, col_start + col_info.output_dimensions))
             kind = "categorical" if col_info.column_name in discrete_columns else "continuous"
-            full_specs.append(SimpleNamespace(
-                name=fs.name,
-                kind=kind,
-                output_dim=fs.output_dim,
-                encoded_indices=enc_indices,
-                feature_index=idx,
-            ))
+            full_specs.append(
+                SimpleNamespace(
+                    name=fs.name,
+                    kind=kind,
+                    output_dim=fs.output_dim,
+                    encoded_indices=enc_indices,
+                    feature_index=idx,
+                )
+            )
 
         # Build categorical_values mapping for diagnostics
         categorical_values: Dict[str, list] = {}
         for col_info in transformer._column_transform_info_list:
             if col_info.column_name in discrete_columns:
                 ohe = col_info.transform
-                if hasattr(ohe, 'dummies'):
+                if hasattr(ohe, "dummies"):
                     categorical_values[col_info.column_name] = list(ohe.dummies)
-                elif hasattr(ohe, 'categories_'):
+                elif hasattr(ohe, "categories_"):
                     categorical_values[col_info.column_name] = list(ohe.categories_[0])
                 else:
-                    categorical_values[col_info.column_name] = list(range(col_info.output_dimensions))
+                    categorical_values[col_info.column_name] = list(
+                        range(col_info.output_dimensions)
+                    )
 
         self.original_continuous_cols = continuous_cols
 
@@ -317,12 +327,14 @@ class DataTransformerAdapter:
 
     def save(self, path) -> None:
         import pickle
+
         with open(str(path), "wb") as f:
             pickle.dump(self, f)
 
     @classmethod
     def load(cls, path) -> "DataTransformerAdapter":
         import pickle
+
         with open(str(path), "rb") as f:
             return pickle.load(f)
 
@@ -331,13 +343,14 @@ class DataTransformerAdapter:
 #  Faithful replicas of CTGAN's activation / loss helpers             #
 # ------------------------------------------------------------------ #
 # These are line-for-line copies of CTGAN._apply_activate and
-# CTGAN._cond_loss so that both ``ctgan`` and ``fgkan_ctgan`` go
+# CTGAN._cond_loss so that both ``ctgan`` and ``fg_ctgan`` go
 # through the exact same post-processing path.
 # ------------------------------------------------------------------ #
 
-def _gumbel_softmax(logits: torch.Tensor, tau: float = 0.2,
-                    hard: bool = False, eps: float = 1e-10,
-                    dim: int = -1) -> torch.Tensor:
+
+def _gumbel_softmax(
+    logits: torch.Tensor, tau: float = 0.2, hard: bool = False, eps: float = 1e-10, dim: int = -1
+) -> torch.Tensor:
     """CTGAN's NaN-safe gumbel_softmax (up to 10 retries)."""
     for _ in range(10):
         transformed = F.gumbel_softmax(logits, tau=tau, hard=hard, eps=eps, dim=dim)

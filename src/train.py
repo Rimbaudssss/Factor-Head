@@ -17,7 +17,8 @@ from .losses import (
     gradient_penalty,
     r1_penalty,
 )
-from .model import BaseFGTabGenerator, FGKANTabDiscriminator, build_models_from_config
+from .model import BaseFGTabGenerator, FGTabDiscriminator, build_models_from_config
+from .naming import normalize_variant
 from .utils import (
     CSVLogger,
     EMA,
@@ -25,6 +26,7 @@ from .utils import (
     ensure_dir,
     get_device,
     maybe_max_cuda_memory,
+    resolve_split_seed,
     save_checkpoint,
     save_yaml,
     set_seed,
@@ -41,6 +43,7 @@ def linear_tau(step: int, total_steps: int, tau_start: float, tau_end: float) ->
 # ------------------------------------------------------------------ #
 #  Early stopping helper                                              #
 # ------------------------------------------------------------------ #
+
 
 class EarlyStopping:
     """Step-based early stopping that monitors a validation metric.
@@ -205,7 +208,9 @@ def _conditional_cross_entropy(
             return "focal"
         return default
 
-    def _classification_loss(group_logits: torch.Tensor, target: torch.Tensor, kind: str, gamma: float) -> torch.Tensor:
+    def _classification_loss(
+        group_logits: torch.Tensor, target: torch.Tensor, kind: str, gamma: float
+    ) -> torch.Tensor:
         ce = F.cross_entropy(group_logits, target, reduction="none")
         if kind == "focal":
             pt = torch.exp(-ce)
@@ -246,7 +251,9 @@ def _conditional_cross_entropy(
             continue
         mask = torch.from_numpy(mask_np).to(device=device, dtype=torch.bool)
         target = torch.from_numpy(row_targets[mask_np]).to(device=device, dtype=torch.long)
-        losses.append(_classification_loss(logits[mask][:, encoded_group], target, base_loss_type, base_gamma))
+        losses.append(
+            _classification_loss(logits[mask][:, encoded_group], target, base_loss_type, base_gamma)
+        )
     if not losses:
         return torch.zeros((), device=device)
     return torch.stack(losses).mean()
@@ -256,7 +263,9 @@ def build_models(config: Dict, preprocessor, device: torch.device):
     return build_models_from_config(config, preprocessor, device=device)
 
 
-def build_optimizers(config: Dict, generator: BaseFGTabGenerator, discriminator: FGKANTabDiscriminator):
+def build_optimizers(
+    config: Dict, generator: BaseFGTabGenerator, discriminator: FGTabDiscriminator
+):
     ocfg = config["optim"]
     lr_g = float(ocfg["lr_g"])
     lr_d = float(ocfg["lr_d"])
@@ -265,7 +274,11 @@ def build_optimizers(config: Dict, generator: BaseFGTabGenerator, discriminator:
     wd = float(ocfg.get("weight_decay", 0.0))
 
     coeff_param = getattr(generator, "coeff", None)
-    coeff_params = [coeff_param] if isinstance(coeff_param, torch.nn.Parameter) and coeff_param.requires_grad else []
+    coeff_params = (
+        [coeff_param]
+        if isinstance(coeff_param, torch.nn.Parameter) and coeff_param.requires_grad
+        else []
+    )
     other_params = []
     for name, p in generator.named_parameters():
         if not p.requires_grad or (coeff_param is not None and p is coeff_param):
@@ -281,7 +294,7 @@ def build_optimizers(config: Dict, generator: BaseFGTabGenerator, discriminator:
     return opt_g, opt_d
 
 
-def train_fgkan(config: Dict, output_dir: Path) -> Dict:
+def train_fg(config: Dict, output_dir: Path) -> Dict:
     ensure_dir(output_dir)
     project_cfg = config["project"]
     train_cfg = config["train"]
@@ -293,7 +306,11 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
     set_seed(seed, deterministic=bool(project_cfg.get("deterministic", True)))
     device = get_device(project_cfg.get("device", "auto"))
 
-    data_bundle = load_dataset(config["dataset"], seed=seed, preprocessing_cfg=config.get("preprocessing"))
+    data_bundle = load_dataset(
+        config["dataset"],
+        seed=resolve_split_seed(config),
+        preprocessing_cfg=config.get("preprocessing"),
+    )
     x_train = data_bundle["x_train"]
     preprocessor = data_bundle["preprocessor"]
     meta = preprocessor.metadata
@@ -322,7 +339,8 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
     # ---- validation sampler + early stopping -------------------------
     x_test = data_bundle["x_test"]
     val_sampler = build_condition_sampler(
-        x_test, preprocessor,
+        x_test,
+        preprocessor,
         conditioning_cfg=cond_cfg,
         seed=seed + 99,
         target_col=data_bundle.get("target_col"),
@@ -333,7 +351,11 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
     es_patience = int(train_cfg.get("es_patience", 5))
     es_min_delta = float(train_cfg.get("es_min_delta", 0.0))
     es_min_steps = int(train_cfg.get("es_min_steps", 2000))
-    es = EarlyStopping(patience=es_patience, min_delta=es_min_delta, mode="min") if es_enabled else None
+    es = (
+        EarlyStopping(patience=es_patience, min_delta=es_min_delta, mode="min")
+        if es_enabled
+        else None
+    )
 
     batch_size = int(train_cfg["batch_size"])
     steps = int(train_cfg["steps"])
@@ -344,30 +366,44 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
     reg_weight = float(train_cfg.get("reg_weight", 10.0))
     reg_interval = int(train_cfg.get("reg_interval", 16))
     grad_clip_coeff = float(train_cfg.get("grad_clip_coeff", 1.0))
-    cond_loss_weight = float(cond_cfg.get("cond_loss_weight", train_cfg.get("cond_loss_weight", 1.0)))
+    cond_loss_weight = float(
+        cond_cfg.get("cond_loss_weight", train_cfg.get("cond_loss_weight", 1.0))
+    )
     cond_loss_type = str(cond_cfg.get("cond_loss_type", "ce"))
     cond_focal_gamma = float(cond_cfg.get("cond_focal_gamma", 2.0))
     tau_start = float(gumbel_cfg.get("tau_start", 1.0))
     tau_end = float(gumbel_cfg.get("tau_end", 0.2))
     z_dim = int(config["model"]["z_dim"])
-    gate_warmup_steps = resolve_warmup_steps(reg_cfg.get("gate_warmup_steps"), steps, default_frac=0.2)
+    gate_warmup_steps = resolve_warmup_steps(
+        reg_cfg.get("gate_warmup_steps"), steps, default_frac=0.2
+    )
     lambda_gate_start = float(reg_cfg.get("lambda_gate_start", 0.0))
     lambda_gate_target = float(reg_cfg.get("lambda_gate", 1e-3))
     lambda_gate_bin_start = float(reg_cfg.get("lambda_gate_bin_start", 0.0))
     lambda_gate_bin_target = float(reg_cfg.get("lambda_gate_bin", 1e-3))
-    support_warmup_steps = resolve_warmup_steps(reg_cfg.get("support_warmup_steps"), steps, default_frac=0.2)
-    basis_warmup_steps = resolve_warmup_steps(reg_cfg.get("basis_warmup_steps"), steps, default_frac=0.2)
+    support_warmup_steps = resolve_warmup_steps(
+        reg_cfg.get("support_warmup_steps"), steps, default_frac=0.2
+    )
+    basis_warmup_steps = resolve_warmup_steps(
+        reg_cfg.get("basis_warmup_steps"), steps, default_frac=0.2
+    )
     lambda_support_sparse_start = float(reg_cfg.get("lambda_support_sparse_start", 0.0))
     lambda_support_sparse = float(reg_cfg.get("lambda_support_sparse", 0.0))
     lambda_support_binary_start = float(reg_cfg.get("lambda_support_binary_start", 0.0))
     lambda_support_binary = float(reg_cfg.get("lambda_support_binary", 0.0))
     lambda_basis_entropy_start = float(reg_cfg.get("lambda_basis_entropy_start", 0.0))
     lambda_basis_entropy = float(reg_cfg.get("lambda_basis_entropy", 0.0))
-    support_tau_start = float(config["model"].get("support_tau_start", config["model"].get("support_tau", 0.5)))
+    support_tau_start = float(
+        config["model"].get("support_tau_start", config["model"].get("support_tau", 0.5))
+    )
     support_tau_final = float(config["model"].get("support_tau_final", support_tau_start))
     support_tau_anneal_steps = int(config["model"].get("support_tau_anneal_steps", 0))
     lambda_var = float(reg_cfg.get("lambda_var", 0.0))
-    cont_idx_t = torch.tensor(meta.cont_indices, dtype=torch.long, device=device) if meta.cont_indices and lambda_var > 0 else None
+    cont_idx_t = (
+        torch.tensor(meta.cont_indices, dtype=torch.long, device=device)
+        if meta.cont_indices and lambda_var > 0
+        else None
+    )
     # Pre-compute global real variance for stable variance matching target
     if cont_idx_t is not None:
         _x_cont = torch.from_numpy(x_train[:, meta.cont_indices].astype(np.float32))
@@ -443,7 +479,7 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
     with diagnostics_path.open("w", encoding="utf-8") as f_diag:
         f_diag.write(
             f"dataset={config['dataset'].get('name')} seed={seed} steps={steps} batch_size={batch_size} "
-            f"model_variant={config['model'].get('variant', 'fgkan')} "
+            f"model_variant={normalize_variant(config['model'].get('variant', 'fg'))} "
             f"tau_start={tau_start} tau_end={tau_end} d_pac={config['model'].get('d_pac', 8)} "
             f"loss_type={loss_type} reg_type={reg_type} reg_interval={reg_interval} "
             f"reg_weight={reg_weight} d_updates_per_g={d_updates_per_g} "
@@ -519,7 +555,9 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
                 if reg_type == "r1" and step % reg_interval == 0:
                     d_penalty = 0.5 * reg_weight * r1_penalty(real_scores, real)
                 elif reg_type == "gp" and step % reg_interval == 0:
-                    gp = gradient_penalty(discriminator, real_x=real.detach(), fake_x=fake.detach(), cond=cond)
+                    gp = gradient_penalty(
+                        discriminator, real_x=real.detach(), fake_x=fake.detach(), cond=cond
+                    )
                     d_penalty = reg_weight * gp
 
                 d_total = d_loss + d_penalty
@@ -541,8 +579,12 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
         cond_np, cond_idx = sampler.sample_condition(batch_size)
         cond = torch.from_numpy(cond_np).to(device) if cond_np is not None else None
         z = torch.randn(batch_size, z_dim, device=device)
-        lambda_gate_t = linear_warmup(step, gate_warmup_steps, lambda_gate_start, lambda_gate_target)
-        lambda_gate_bin_t = linear_warmup(step, gate_warmup_steps, lambda_gate_bin_start, lambda_gate_bin_target)
+        lambda_gate_t = linear_warmup(
+            step, gate_warmup_steps, lambda_gate_start, lambda_gate_target
+        )
+        lambda_gate_bin_t = linear_warmup(
+            step, gate_warmup_steps, lambda_gate_bin_start, lambda_gate_bin_target
+        )
         lambda_support_sparse_t = linear_warmup(
             step, support_warmup_steps, lambda_support_sparse_start, lambda_support_sparse
         )
@@ -555,7 +597,9 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
         with torch.amp.autocast(amp_device_type, enabled=use_amp):
             # Straight-through Gumbel keeps forward samples hard while preserving
             # gradient flow through the soft probabilities.
-            fake, aux = generator(z, cond=cond, tau=tau, hard=True, return_aux=True, use_gumbel=True)
+            fake, aux = generator(
+                z, cond=cond, tau=tau, hard=True, return_aux=True, use_gumbel=True
+            )
             fake_scores = discriminator(fake, cond=cond)
             adv = g_adv_loss(fake_scores, loss_type=loss_type)
             cond_ce = torch.zeros((), device=device)
@@ -569,14 +613,24 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
                     focal_gamma=cond_focal_gamma,
                 )
 
-            gate_values = generator.gates().detach() if getattr(generator, "disable_gate", False) else generator.gates()
-            lambda_smooth_t = float(reg_cfg.get("lambda_smooth", 1e-3)) if getattr(generator, "supports_smoothness", False) else 0.0
+            gate_values = (
+                generator.gates().detach()
+                if getattr(generator, "disable_gate", False)
+                else generator.gates()
+            )
+            lambda_smooth_t = (
+                float(reg_cfg.get("lambda_smooth", 1e-3))
+                if getattr(generator, "supports_smoothness", False)
+                else 0.0
+            )
             reg_coeff = getattr(generator, "coeff", None)
             reg_basis_mask = getattr(generator, "basis_mask", None)
 
             # Support tau annealing
             anneal_total = support_tau_anneal_steps if support_tau_anneal_steps > 0 else steps
-            support_tau_t = linear_tau(step, anneal_total, tau_start=support_tau_start, tau_end=support_tau_final)
+            support_tau_t = linear_tau(
+                step, anneal_total, tau_start=support_tau_start, tau_end=support_tau_final
+            )
             if hasattr(generator, "support_tau"):
                 generator.support_tau = support_tau_t
 
@@ -590,7 +644,9 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
                 u=aux["u"],
                 lambda_smooth=lambda_smooth_t,
                 lambda_gate=0.0 if getattr(generator, "disable_gate", False) else lambda_gate_t,
-                lambda_gate_bin=0.0 if getattr(generator, "disable_gate", False) else lambda_gate_bin_t,
+                lambda_gate_bin=0.0
+                if getattr(generator, "disable_gate", False)
+                else lambda_gate_bin_t,
                 lambda_decorr=float(reg_cfg.get("lambda_decorr", 1e-2)),
                 support_probs=support_probs,
                 lambda_support_sparse=lambda_support_sparse_t,
@@ -610,7 +666,11 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
 
         opt_g.zero_grad(set_to_none=True)
         coeff_param = getattr(generator, "coeff", None)
-        clip_params = [coeff_param] if isinstance(coeff_param, torch.nn.Parameter) and coeff_param.requires_grad else []
+        clip_params = (
+            [coeff_param]
+            if isinstance(coeff_param, torch.nn.Parameter) and coeff_param.requires_grad
+            else []
+        )
         if use_amp:
             scaler_g.scale(g_total).backward()
             if grad_clip_coeff > 0 and clip_params:
@@ -659,7 +719,9 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
             "reg_support_sparse": reg_dict.get("reg_support_sparse", 0.0),
             "reg_support_binary": reg_dict.get("reg_support_binary", 0.0),
             "reg_basis_entropy": reg_dict.get("reg_basis_entropy", 0.0),
-            "lossG_var": float(var_loss.detach().item()) if isinstance(var_loss, torch.Tensor) else 0.0,
+            "lossG_var": float(var_loss.detach().item())
+            if isinstance(var_loss, torch.Tensor)
+            else 0.0,
             "lambda_gate_t": lambda_gate_t,
             "lambda_gate_bin_t": lambda_gate_bin_t,
             "lambda_support_sparse_t": lambda_support_sparse_t,
@@ -677,9 +739,17 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
             "u_max": basis_stats["u_max"],
             "u_edge_frac": basis_stats["u_edge_frac"],
             "basis_abs_max": basis_stats["basis_abs_max"],
-            "avg_support_prob": float(support_probs.mean().item()) if support_probs is not None else 0.0,
-            "avg_strength": float(torch.sigmoid(generator.strength_logits).mean().item()) if hasattr(generator, "strength_logits") else 0.0,
-            "active_support_per_feature": float((support_probs > 0.5).float().sum(dim=-1).mean().item()) if support_probs is not None else 0.0,
+            "avg_support_prob": float(support_probs.mean().item())
+            if support_probs is not None
+            else 0.0,
+            "avg_strength": float(torch.sigmoid(generator.strength_logits).mean().item())
+            if hasattr(generator, "strength_logits")
+            else 0.0,
+            "active_support_per_feature": float(
+                (support_probs > 0.5).float().sum(dim=-1).mean().item()
+            )
+            if support_probs is not None
+            else 0.0,
             "basis_entropy_mean": basis_mix_stats["basis_entropy_mean"],
             "basis_dominant_share": basis_mix_stats["basis_dominant_share"],
             "d_real_mean": last_real_score_mean,
@@ -716,19 +786,19 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
                     f"gate_bin={reg_dict['lossG_gate_bin']:.6f} decorr={reg_dict['lossG_decorr']:.6f}\n"
                 )
                 f_diag.write(
-                f"  D(real)={last_real_score_mean:.4f} D(fake_d)={last_fake_score_mean:.4f} "
-                f"D(fake_g)={float(fake_scores.detach().mean().item()):.4f} "
-                f"gate_mean={gate_stats['gate_mean']:.4f} gate_std={gate_stats['gate_std']:.4f} "
-                f"gate_min={gate_stats['gate_min']:.4f} gate_max={gate_stats['gate_max']:.4f} "
-                f"gate<0.1={gate_stats['gate_frac_lt_01']:.4f} gate>0.9={gate_stats['gate_frac_gt_09']:.4f} "
-                f"top4_mean={float(torch.topk(gate_vals, k=min(4, gate_vals.size(1)), dim=1).values.mean().item()):.4f} "
-                f"gate_delta_scale="
-                f"{float(getattr(generator, 'gate_delta_scale', torch.tensor(0.0)).detach().item()) if getattr(generator, 'gate_delta_scale', None) is not None else 0.0:.6f} "
-                f"lambda_gate={lambda_gate_t:.6f} lambda_gate_bin={lambda_gate_bin_t:.6f} "
-                f"lambda_support_sparse={lambda_support_sparse_t:.6f} "
-                f"lambda_support_binary={lambda_support_binary_t:.6f} "
-                f"lambda_basis_entropy={lambda_basis_entropy_t:.6f}\n"
-            )
+                    f"  D(real)={last_real_score_mean:.4f} D(fake_d)={last_fake_score_mean:.4f} "
+                    f"D(fake_g)={float(fake_scores.detach().mean().item()):.4f} "
+                    f"gate_mean={gate_stats['gate_mean']:.4f} gate_std={gate_stats['gate_std']:.4f} "
+                    f"gate_min={gate_stats['gate_min']:.4f} gate_max={gate_stats['gate_max']:.4f} "
+                    f"gate<0.1={gate_stats['gate_frac_lt_01']:.4f} gate>0.9={gate_stats['gate_frac_gt_09']:.4f} "
+                    f"top4_mean={float(torch.topk(gate_vals, k=min(4, gate_vals.size(1)), dim=1).values.mean().item()):.4f} "
+                    f"gate_delta_scale="
+                    f"{float(getattr(generator, 'gate_delta_scale', torch.tensor(0.0)).detach().item()) if getattr(generator, 'gate_delta_scale', None) is not None else 0.0:.6f} "
+                    f"lambda_gate={lambda_gate_t:.6f} lambda_gate_bin={lambda_gate_bin_t:.6f} "
+                    f"lambda_support_sparse={lambda_support_sparse_t:.6f} "
+                    f"lambda_support_binary={lambda_support_binary_t:.6f} "
+                    f"lambda_basis_entropy={lambda_basis_entropy_t:.6f}\n"
+                )
                 f_diag.write(
                     f"  u_pre|abs|max={basis_stats['u_pre_abs_max']:.4f} "
                     f"u_pre|abs|mean={basis_stats['u_pre_abs_mean']:.4f} "
@@ -737,12 +807,14 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
                     f"basis_abs_max={basis_stats['basis_abs_max']:.4f}\n"
                 )
                 f_diag.write(
-                f"  private_alpha={float(generator.private_alpha().detach().item()):.6f} "
+                    f"  private_alpha={float(generator.private_alpha().detach().item()):.6f} "
                     f"basis_entropy_mean={basis_entropy_mean:.4f} "
                     f"basis_dominant_share={basis_dominant_share:.4f} "
                     f"basis_families={getattr(generator, 'basis_family_names', lambda: tuple())()}\n"
                 )
-                diag_cont_cols = getattr(preprocessor, "original_continuous_cols", meta.continuous_cols)
+                diag_cont_cols = getattr(
+                    preprocessor, "original_continuous_cols", meta.continuous_cols
+                )
                 for col in diag_cont_cols[: min(6, len(diag_cont_cols))]:
                     r_stats = real_cont_stats[col]
                     f_stats = fake_cont_stats[col]
@@ -751,8 +823,12 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
                         f"fake(mean={f_stats['mean']:.3f}, std={f_stats['std']:.3f}, zero={f_stats['zero_rate']:.3f})\n"
                     )
                 if fake_target_dist:
-                    f_diag.write(f"  target_real[{target_col}] {_format_distribution(real_target_dist)}\n")
-                    f_diag.write(f"  target_fake[{target_col}] {_format_distribution(fake_target_dist)}\n")
+                    f_diag.write(
+                        f"  target_real[{target_col}] {_format_distribution(real_target_dist)}\n"
+                    )
+                    f_diag.write(
+                        f"  target_fake[{target_col}] {_format_distribution(fake_target_dist)}\n"
+                    )
                 f_diag.write("\n")
 
         if step % int(train_cfg.get("log_every", 100)) == 0:
@@ -777,7 +853,9 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
                 v_fake = generator(v_z, cond=v_cond, tau=tau, hard=True, use_gumbel=False)
                 v_real_scores = discriminator(v_real, cond=v_cond)
                 v_fake_scores = discriminator(v_fake, cond=v_cond)
-                val_d_loss = float(d_adv_loss(v_real_scores, v_fake_scores, loss_type=loss_type).item())
+                val_d_loss = float(
+                    d_adv_loss(v_real_scores, v_fake_scores, loss_type=loss_type).item()
+                )
             generator.train()
             discriminator.train()
             if es.step(val_d_loss, step):
@@ -789,7 +867,9 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
                 pbar.close()
                 break
 
-        if step % int(train_cfg.get("save_every", 2000)) == 0 and train_cfg.get("save_checkpoint", True):
+        if step % int(train_cfg.get("save_every", 2000)) == 0 and train_cfg.get(
+            "save_checkpoint", True
+        ):
             save_checkpoint(
                 path=output_dir / "checkpoint_step.pt",
                 step=step,
@@ -802,7 +882,11 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
                     "config_model": config["model"],
                     "meta": meta.to_dict(),
                     "train_wall_clock_sec": elapsed,
-                    "effective_basis_count": int(getattr(generator, "basis_mask").detach().sum().item()) if getattr(generator, "basis_mask", None) is not None else 0,
+                    "effective_basis_count": int(
+                        getattr(generator, "basis_mask").detach().sum().item()
+                    )
+                    if getattr(generator, "basis_mask", None) is not None
+                    else 0,
                 },
             )
 
@@ -822,7 +906,9 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
             "rows_per_sec": total_rows_seen / max(1e-6, final_elapsed),
             "generator_params": count_trainable_params(generator),
             "discriminator_params": count_trainable_params(discriminator),
-            "effective_basis_count": int(getattr(generator, "basis_mask").detach().sum().item()) if getattr(generator, "basis_mask", None) is not None else 0,
+            "effective_basis_count": int(getattr(generator, "basis_mask").detach().sum().item())
+            if getattr(generator, "basis_mask", None) is not None
+            else 0,
         },
     )
     logger.close()
@@ -837,6 +923,10 @@ def train_fgkan(config: Dict, output_dir: Path) -> Dict:
     }
 
 
+# Legacy entry point retained for archived experiment scripts.
+train_fgkan = train_fg
+
+
 def _parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, required=True)
@@ -849,5 +939,5 @@ if __name__ == "__main__":
 
     args = _parse_args()
     cfg = load_yaml(Path(args.config))
-    out = train_fgkan(cfg, output_dir=Path(args.output_dir))
+    out = train_fg(cfg, output_dir=Path(args.output_dir))
     print(out)

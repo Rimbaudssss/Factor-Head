@@ -1,6 +1,6 @@
-"""FGKAN-TVAE: official-style TVAE encoder plus FG decoder head.
+"""FG-TVAE: official-style TVAE encoder plus FG decoder head.
 
-The plain ``tvae`` baseline and ``fgkan_tvae`` now share:
+The plain ``tvae`` baseline and ``fg_tvae`` share:
 - the same DataTransformer space
 - the same TVAEEncoder architecture
 - the same Gaussian reconstruction semantics / sigma clamp
@@ -114,7 +114,7 @@ def build_vae_from_config(
     preprocessor,
     device: torch.device,
 ) -> FGVAEModel:
-    """Build FGKAN-TVAE using the official-style TVAE encoder."""
+    """Build FG-TVAE using the official-style TVAE encoder."""
     meta = preprocessor.metadata
     assert meta is not None
 

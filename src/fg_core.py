@@ -1,4 +1,4 @@
-"""FGKAN structured tabular decoder head."""
+"""FG structured tabular decoder head."""
 
 from __future__ import annotations
 
@@ -11,11 +11,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .basis import BASIS_FAMILY_NAMES, HeterogeneousBasis
+from .naming import normalize_variant
 
 
 # ------------------------------------------------------------------ #
 #  Utilities                                                          #
 # ------------------------------------------------------------------ #
+
 
 def sample_binary_concrete(
     logits: torch.Tensor,
@@ -28,7 +30,9 @@ def sample_binary_concrete(
     Returns soft values in (0, 1) when ``hard=False``.
     When ``hard=True``, uses straight-through estimator to return {0, 1}.
     """
-    if not logits.requires_grad and not torch.is_grad_enabled():
+    # Trainable parameters retain requires_grad inside no_grad; exports must
+    # still use deterministic probabilities rather than resampling support.
+    if not torch.is_grad_enabled() or not logits.requires_grad:
         return torch.sigmoid(logits)
     u = torch.zeros_like(logits).uniform_(eps, 1.0 - eps)
     y_soft = torch.sigmoid((logits + u.log() - (1.0 - u).log()) / max(tau, eps))
@@ -49,7 +53,7 @@ def sample_hard_concrete(
 
     Returns values in [0, 1] with exact zeros and ones, enabling true L0 sparsity.
     """
-    if not logits.requires_grad and not torch.is_grad_enabled():
+    if not torch.is_grad_enabled() or not logits.requires_grad:
         return torch.clamp(torch.sigmoid(logits) * (zeta - gamma) + gamma, 0.0, 1.0)
     u = torch.zeros_like(logits).uniform_(eps, 1.0 - eps)
     s = torch.sigmoid((logits + u.log() - (1.0 - u).log()) / max(tau, eps))
@@ -88,10 +92,10 @@ def entmax15(logits: torch.Tensor, dim: int = -1, eps: float = 1e-8) -> torch.Te
     view[dim] = d
     rho = rho.view(view)
     css = x_sorted.cumsum(dim=dim)
-    css2 = (x_sorted ** 2).cumsum(dim=dim)
+    css2 = (x_sorted**2).cumsum(dim=dim)
     mean = css / rho
     mean_sq = css2 / rho
-    delta = (1.0 - rho * (mean_sq - mean ** 2)) / rho
+    delta = (1.0 - rho * (mean_sq - mean**2)) / rho
     taus = mean - torch.sqrt(torch.clamp(delta, min=0.0))
     support = taus <= x_sorted
     support_size = support.sum(dim=dim, keepdim=True).clamp(min=1)
@@ -103,6 +107,7 @@ def entmax15(logits: torch.Tensor, dim: int = -1, eps: float = 1e-8) -> torch.Te
 # ------------------------------------------------------------------ #
 #  Cross-factor attention                                             #
 # ------------------------------------------------------------------ #
+
 
 class FactorAttention(nn.Module):
     """Lightweight multi-head self-attention over the *m* factor dimension.
@@ -146,7 +151,7 @@ class FactorAttention(nn.Module):
         k = k.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         v = v.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         # Scaled dot-product attention over targets (T)
-        attn = (q @ k.transpose(-2, -1)) * (self.head_dim ** -0.5)
+        attn = (q @ k.transpose(-2, -1)) * (self.head_dim**-0.5)
         attn = F.softmax(attn, dim=-1)  # [B, n_heads, T, T]
         out = attn @ v  # [B, n_heads, T, head_dim]
         out = out.transpose(1, 2).contiguous().view(B, T, -1)  # [B, T, proj_dim]
@@ -159,6 +164,7 @@ class FactorAttention(nn.Module):
 # ------------------------------------------------------------------ #
 #  FG Decoder Base                                                    #
 # ------------------------------------------------------------------ #
+
 
 class FGDecoderBase(nn.Module):
     """Shared FG-style structured tabular decoder skeleton.
@@ -232,7 +238,9 @@ class FGDecoderBase(nn.Module):
         if feature_specs is None or len(feature_specs) == 0:
             raise ValueError("FGDecoderBase requires non-empty typed feature specifications")
         self.feature_specs = list(feature_specs)
-        self.basis_families = tuple(str(name).lower().strip() for name in (basis_families or list(BASIS_FAMILY_NAMES)))
+        self.basis_families = tuple(
+            str(name).lower().strip() for name in (basis_families or list(BASIS_FAMILY_NAMES))
+        )
         if not self.basis_families:
             self.basis_families = BASIS_FAMILY_NAMES
         self.n_basis_families = len(self.basis_families)
@@ -281,11 +289,15 @@ class FGDecoderBase(nn.Module):
 
         self.n_features = len(feature_specs)
         target_to_feature = list(range(self.n_features))
-        self.register_buffer("_target_to_feature", torch.tensor(target_to_feature, dtype=torch.long))
+        self.register_buffer(
+            "_target_to_feature", torch.tensor(target_to_feature, dtype=torch.long)
+        )
 
         support_init = torch.full((self.n_features, m_factors), float(support_init_logit))
         self.support_logits = nn.Parameter(support_init, requires_grad=not self.disable_gate)
-        strength_init = torch.randn(self.n_features, m_factors) * float(strength_init_std) + float(strength_init_mean)
+        strength_init = torch.randn(self.n_features, m_factors) * float(strength_init_std) + float(
+            strength_init_mean
+        )
         self.strength_logits = nn.Parameter(strength_init, requires_grad=not self.disable_gate)
 
         self.register_buffer("_gate_logits_compat", torch.zeros(self.n_targets, m_factors))
@@ -415,11 +427,14 @@ class FGDecoderBase(nn.Module):
         self.rcm_alpha = nn.Parameter(torch.tensor(float(alpha_init)))
         if not full_feature:
             self._rcm_cont_idx = torch.tensor(
-                self.cont_indices, dtype=torch.long,
+                self.cont_indices,
+                dtype=torch.long,
             )
 
     def enable_factor_attention(
-        self, n_heads: int = 2, residual_scale: float = 0.1,
+        self,
+        n_heads: int = 2,
+        residual_scale: float = 0.1,
     ) -> None:
         """Activate cross-factor attention on the phi tensor."""
         self.factor_attention = FactorAttention(
@@ -522,23 +537,47 @@ class FGDecoderBase(nn.Module):
         """Expand feature-level gates to encoded-dim level [n_targets, m_factors]."""
         return self.feature_gates()[self._target_to_feature]
 
-    def gates(self, u: Optional[torch.Tensor] = None, apply_topk: bool = False) -> torch.Tensor:
+    def gates(
+        self,
+        u: Optional[torch.Tensor] = None,
+        apply_topk: bool = False,
+        return_details: bool = False,
+    ):
+        """Return the effective gates used by the current forward pass.
+
+        ``return_details=True`` also returns the exact feature-level support,
+        strength, and effective gate tensors used to construct the result.
+        This avoids drawing a second Concrete sample for the structural
+        regularizer and diagnostics.
+        """
         if self.disable_gate:
             if u is not None:
-                return torch.ones(
+                g = torch.ones(
                     u.size(0),
                     self.n_targets,
                     self.m_factors,
                     device=self.support_logits.device,
                     dtype=self.support_logits.dtype,
                 )
-            return torch.ones(self.n_targets, self.m_factors, device=self.support_logits.device, dtype=self.support_logits.dtype)
+            else:
+                g = torch.ones(
+                    self.n_targets,
+                    self.m_factors,
+                    device=self.support_logits.device,
+                    dtype=self.support_logits.dtype,
+                )
+            if return_details:
+                ones = torch.ones_like(self.support_logits)
+                return g, ones, ones, ones
+            return g
 
         # Support: feature-level [n_features, m]
         # In eval mode with support_hard_eval, threshold support to {0, 1}
         use_hard = (not self.training) and self.support_hard_eval
         if use_hard:
-            support_feat = (torch.sigmoid(self.support_logits) >= self.support_threshold_eval).float()
+            support_feat = (
+                torch.sigmoid(self.support_logits) >= self.support_threshold_eval
+            ).float()
         else:
             support_feat = self.support_probs(hard=False)
 
@@ -566,17 +605,22 @@ class FGDecoderBase(nn.Module):
         strength_feat = torch.sigmoid(self.strength_logits)
         # Effective gate at feature level: [n_features, m]
         gate_feat = support_feat * strength_feat
+
+        if apply_topk and self.gate_top_r > 0 and self.gate_top_r < gate_feat.size(-1):
+            topk_idx = torch.topk(gate_feat, k=self.gate_top_r, dim=-1).indices
+            topmask = torch.zeros_like(gate_feat)
+            topmask.scatter_(-1, topk_idx, 1.0)
+            gate_feat = gate_feat * topmask
+
         # Expand to target level: [n_targets, m]
         g = gate_feat[self._target_to_feature]
-
-        if apply_topk and self.gate_top_r > 0 and self.gate_top_r < g.size(-1):
-            topk_idx = torch.topk(g, k=self.gate_top_r, dim=-1).indices
-            topmask = torch.zeros_like(g)
-            topmask.scatter_(-1, topk_idx, 1.0)
-            g = g * topmask
+        if return_details:
+            return g, support_feat, strength_feat, gate_feat
         return g
 
-    def _compute_phi_typed(self, u: torch.Tensor, u_pre: torch.Tensor) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+    def _compute_phi_typed(
+        self, u: torch.Tensor, u_pre: torch.Tensor
+    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """Typed-feature variant of _compute_phi.
 
         Returns
@@ -586,7 +630,9 @@ class FGDecoderBase(nn.Module):
         """
         raise NotImplementedError
 
-    def _categorical_output(self, logits: torch.Tensor, tau: float, hard: bool, use_gumbel: bool) -> torch.Tensor:
+    def _categorical_output(
+        self, logits: torch.Tensor, tau: float, hard: bool, use_gumbel: bool
+    ) -> torch.Tensor:
         if use_gumbel:
             return F.gumbel_softmax(logits, tau=tau, hard=hard, dim=-1)
         if hard:
@@ -637,7 +683,7 @@ class FGDecoderBase(nn.Module):
         # and *before* the tanh activation.  Zero-init at the caller side
         # ensures this is a no-op at initialisation.
         if u_cond is not None:
-            gamma, beta = u_cond.chunk(2, dim=-1)   # each [B, m_factors]
+            gamma, beta = u_cond.chunk(2, dim=-1)  # each [B, m_factors]
             u_pre = (1.0 + gamma) * u_pre + beta
 
         u = torch.tanh(u_pre / self.u_tanh_scale)
@@ -649,7 +695,11 @@ class FGDecoderBase(nn.Module):
         if self.factor_attention is not None:
             phi = self.factor_attention(phi)
 
-        g = self.gates(u=u, apply_topk=apply_topk)
+        g, support_feat, strength_feat, gate_feat = self.gates(
+            u=u,
+            apply_topk=apply_topk,
+            return_details=True,
+        )
 
         # Weighted sum over factors: [B, n_targets, max_target_width]
         if g.dim() == 2:
@@ -703,9 +753,6 @@ class FGDecoderBase(nn.Module):
         aux.update(_rcm_aux)
         # Support-identifiable aux
         if not self.disable_gate:
-            support_feat = self.support_probs(hard=False)
-            strength_feat = torch.sigmoid(self.strength_logits)
-            gate_feat = support_feat * strength_feat
             aux["support_feature"] = support_feat
             aux["strength_feature"] = strength_feat
             aux["gate_feature"] = gate_feat
@@ -713,7 +760,9 @@ class FGDecoderBase(nn.Module):
         basis_w_feat = self.basis_weights_feature()
         if basis_w_feat is not None:
             basis_w_tgt = basis_w_feat[self._target_to_feature]
-            basis_entropy = -(basis_w_feat.clamp_min(1e-8) * basis_w_feat.clamp_min(1e-8).log()).sum(dim=-1)
+            basis_entropy = -(
+                basis_w_feat.clamp_min(1e-8) * basis_w_feat.clamp_min(1e-8).log()
+            ).sum(dim=-1)
             aux["basis_weights_feature"] = basis_w_feat
             aux["basis_weights_target"] = basis_w_tgt
             aux["top_basis_family_per_feature_factor"] = torch.argmax(basis_w_feat, dim=-1)
@@ -824,10 +873,67 @@ class FGDecoderBase(nn.Module):
 
 
 # ------------------------------------------------------------------ #
-#  FG KAN Decoder                                                     #
+#  FG MLP response control                                            #
 # ------------------------------------------------------------------ #
 
-class FGKANDecoder(FGDecoderBase):
+
+class FGMLPDecoder(FGDecoderBase):
+    """Sparse factorised decoder with a small unary MLP on every route.
+
+    This is the topology-matched control described by Eq. (7) in the paper:
+    it keeps the same typed support/strength graph as FG while replacing
+    the KAN basis bank with a one-hidden-layer scalar-to-vector MLP.
+    """
+
+    supports_smoothness = False
+    head_type = "mlp"
+
+    def __init__(self, *, mlp_head_hidden: int = 8, **kwargs) -> None:
+        super().__init__(**kwargs)
+        hidden = max(1, int(mlp_head_hidden))
+        self.mlp_head_hidden = hidden
+        scale = 1.0 / math.sqrt(float(hidden))
+        self.response_w1 = nn.Parameter(torch.randn(self.n_targets, self.m_factors, hidden) * 0.2)
+        self.response_b1 = nn.Parameter(torch.zeros(self.n_targets, self.m_factors, hidden))
+        self.response_w2 = nn.Parameter(
+            torch.randn(
+                self.n_targets,
+                self.m_factors,
+                hidden,
+                self.max_target_width,
+            )
+            * scale
+        )
+        self.response_b2 = nn.Parameter(
+            torch.zeros(
+                self.n_targets,
+                self.m_factors,
+                self.max_target_width,
+            )
+        )
+
+    def _compute_phi_typed(
+        self,
+        u: torch.Tensor,
+        u_pre: torch.Tensor,
+    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+        del u_pre
+        hidden = F.gelu(
+            u[:, None, :, None] * self.response_w1[None, ...] + self.response_b1[None, ...]
+        )
+        phi = torch.einsum("btmh,tmhw->btmw", hidden, self.response_w2)
+        phi = phi + self.response_b2.unsqueeze(0)
+        if self._target_width_mask is not None:
+            phi = phi * self._target_width_mask.unsqueeze(0).unsqueeze(2)
+        return phi, {}
+
+
+# ------------------------------------------------------------------ #
+#  FG basis-response decoder                                          #
+# ------------------------------------------------------------------ #
+
+
+class FGDecoder(FGDecoderBase):
     """Factorized decoder with per-feature KAN heads and static basis mixing."""
 
     supports_smoothness = True
@@ -871,6 +977,7 @@ class FGKANDecoder(FGDecoderBase):
         support_topk: int = 0,
         fourier_max_freq: Optional[int] = None,
         piecewise_num_knots: Optional[int] = None,
+        rbf_bandwidth: Optional[float] = None,
         adaptive_knots: bool = False,
         readout_rank: int = 4,
         coeff_init_scale: float = 0.02,
@@ -915,6 +1022,7 @@ class FGKANDecoder(FGDecoderBase):
             families=self.basis_families,
             fourier_max_freq=fourier_max_freq,
             piecewise_num_knots=piecewise_num_knots,
+            rbf_bandwidth=rbf_bandwidth,
             adaptive_knots=bool(adaptive_knots),
         )
 
@@ -933,7 +1041,10 @@ class FGKANDecoder(FGDecoderBase):
             )
         else:
             self._coeff = nn.Parameter(
-                torch.randn(self.n_targets, m_factors, self.n_basis_families, self.max_target_width, k_max) * _cis
+                torch.randn(
+                    self.n_targets, m_factors, self.n_basis_families, self.max_target_width, k_max
+                )
+                * _cis
             )
         self.base_weight = nn.Parameter(
             torch.zeros(self.n_targets, m_factors, self.max_target_width)
@@ -985,7 +1096,9 @@ class FGKANDecoder(FGDecoderBase):
         # Vectorized: u [B, m] -> basis [B, m, n_families, K] in one call.
         return self.basis.stacked(u)
 
-    def _compute_phi_typed(self, u: torch.Tensor, u_pre: torch.Tensor) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+    def _compute_phi_typed(
+        self, u: torch.Tensor, u_pre: torch.Tensor
+    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         """Typed-feature phi: returns [B, n_targets, m_factors, max_target_width]."""
         # basis_vals: [B, m_factors, n_families, k_max]
         basis_vals = self.shared_basis(u)
@@ -1021,6 +1134,10 @@ class FGKANDecoder(FGDecoderBase):
         }
 
 
+# Retain imports and pickled models from pre-FG releases.
+FGKANDecoder = FGDecoder
+
+
 def build_decoder_from_config(
     config: Dict,
     preprocessor,
@@ -1039,14 +1156,14 @@ def build_decoder_from_config(
     meta = preprocessor.metadata
     assert meta is not None
     mcfg = config["model"]
-    variant = str(mcfg.get("variant", "fgkan")).lower()
+    variant = normalize_variant(mcfg.get("variant", "fg"))
     if not hasattr(meta, "get_feature_specs"):
-        raise ValueError("FG decoders require typed feature specifications from the preprocessor metadata")
+        raise ValueError(
+            "FG decoders require typed feature specifications from the preprocessor metadata"
+        )
     feature_specs = meta.get_feature_specs()
     if not feature_specs:
         raise ValueError("FG decoders require at least one typed feature specification")
-            # Preprocessor lacks FeatureSpec support (old pickle / mock) — fall back gracefully
-
     # Resolve m_factors="auto" → clamp(round(0.33 * n_features), 8, 48)
     raw_m = mcfg.get("m_factors", 16)
     if str(raw_m).strip().lower() in ("auto", "-1"):
@@ -1087,16 +1204,22 @@ def build_decoder_from_config(
         basis_selection_mode=str(mcfg.get("basis_selection_mode", "softmax")),
         support_topk=int(mcfg.get("support_topk", 0)),
     )
-    if variant == "fgkan":
-        decoder = FGKANDecoder(
+    if variant == "fg":
+        decoder = FGDecoder(
             **common_kwargs,
             k_max=int(mcfg["k_max"]),
             base_weight_limit=float(mcfg.get("base_weight_limit", 0.5)),
             fourier_max_freq=mcfg.get("fourier_max_freq"),
             piecewise_num_knots=mcfg.get("piecewise_num_knots"),
+            rbf_bandwidth=mcfg.get("rbf_bandwidth"),
             adaptive_knots=bool(mcfg.get("adaptive_knots", False)),
             readout_rank=int(mcfg.get("readout_rank", 4)),
             coeff_init_scale=float(mcfg.get("coeff_init_scale", 0.02)),
+        )
+    elif variant == "fgmlp":
+        decoder = FGMLPDecoder(
+            **common_kwargs,
+            mlp_head_hidden=int(mcfg.get("mlp_head_hidden", 8)),
         )
     else:
         raise ValueError(f"Unsupported model.variant: {variant}")

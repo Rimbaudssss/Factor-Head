@@ -3,6 +3,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import warnings
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
@@ -12,6 +13,7 @@ import numpy as np
 import pandas as pd
 import torch
 from matplotlib.lines import Line2D
+from .naming import FG_TABDDPM, display_model_name, normalize_model_name
 
 try:
     import seaborn as sns
@@ -24,16 +26,13 @@ if sns is not None:
 plt.rcParams["font.family"] = "serif"
 
 
-FGKAN_TABDDPM = "fgkan-TabDDPM"
-FGKAN_TABDDPM_LOWER = "fgkan-tabddpm"
+# Compatibility constants for archived plotting scripts.
+FGKAN_TABDDPM = FG_TABDDPM
+FGKAN_TABDDPM_LOWER = FG_TABDDPM
 
 
 def _model_key(name: str) -> str:
-    lowered = str(name).strip().lower()
-    legacy_key = "fgkan" + "_ddpm"
-    if lowered in {FGKAN_TABDDPM_LOWER, "fgkantabddpm", legacy_key}:
-        return FGKAN_TABDDPM
-    return lowered
+    return normalize_model_name(name)
 
 
 def _save_close(fig: plt.Figure, out_path: Path, dpi: int = 300) -> None:
@@ -66,7 +65,9 @@ def _as_numeric(df: pd.DataFrame, cols: Sequence[str]) -> pd.DataFrame:
 def _pareto_frontier(points_df: pd.DataFrame, x_col: str, y_col: str) -> pd.DataFrame:
     if len(points_df) == 0:
         return points_df
-    sorted_df = points_df.sort_values(by=[x_col, y_col], ascending=[True, True]).reset_index(drop=True)
+    sorted_df = points_df.sort_values(by=[x_col, y_col], ascending=[True, True]).reset_index(
+        drop=True
+    )
     keep_idx: List[int] = []
     best_y = float("inf")
     for idx, row in sorted_df.iterrows():
@@ -80,7 +81,9 @@ def _pareto_frontier(points_df: pd.DataFrame, x_col: str, y_col: str) -> pd.Data
 def _pareto_frontier_maximize(points_df: pd.DataFrame, x_col: str, y_col: str) -> pd.DataFrame:
     if len(points_df) == 0:
         return points_df
-    sorted_df = points_df.sort_values(by=[x_col, y_col], ascending=[True, True]).reset_index(drop=True)
+    sorted_df = points_df.sort_values(by=[x_col, y_col], ascending=[True, True]).reset_index(
+        drop=True
+    )
     keep_idx: List[int] = []
     best_y = -float("inf")
     for idx, row in sorted_df.iterrows():
@@ -93,7 +96,7 @@ def _pareto_frontier_maximize(points_df: pd.DataFrame, x_col: str, y_col: str) -
 
 def _model_sort_key(name: str) -> tuple[int, str]:
     norm = _model_key(name)
-    if norm == "fgkan_ctgan":
+    if norm == "fg_ctgan":
         return (0, norm)
     return (1, norm)
 
@@ -111,16 +114,14 @@ def _ordered_model_names(model_names: Sequence[str]) -> List[str]:
 
 
 def _model_display_name(name: str) -> str:
-    if _model_key(name) == FGKAN_TABDDPM:
-        return "FGKAN-TabDDPM"
-    return str(name).replace("_", "-").upper()
+    return display_model_name(name)
 
 
 def _research_palette(model_names: Sequence[str]) -> Dict[str, tuple]:
     ordered = _ordered_model_names(model_names)
     colors = list(plt.cm.tab20(np.linspace(0.0, 1.0, max(4, len(ordered)))))
     palette = {name: colors[idx] for idx, name in enumerate(ordered)}
-    palette["fgkan_ctgan"] = "#0b5d7a"
+    palette["fg_ctgan"] = "#0b5d7a"
     return palette
 
 
@@ -146,7 +147,7 @@ def _fill_first_available(
 def _derive_research_scores(results_df: pd.DataFrame) -> pd.DataFrame:
     df = results_df.copy()
     if "model" in df.columns:
-        df["model"] = df["model"].astype(str).str.lower()
+        df["model"] = df["model"].map(_model_key)
     if "dataset" in df.columns:
         df["dataset"] = df["dataset"].astype(str)
 
@@ -168,16 +169,24 @@ def _derive_research_scores(results_df: pd.DataFrame) -> pd.DataFrame:
         ],
     )
 
-    sdmetrics = pd.to_numeric(df["sdmetrics_overall"], errors="coerce") if "sdmetrics_overall" in df.columns else pd.Series(np.nan, index=df.index)
+    sdmetrics = (
+        pd.to_numeric(df["sdmetrics_overall"], errors="coerce")
+        if "sdmetrics_overall" in df.columns
+        else pd.Series(np.nan, index=df.index)
+    )
     fidelity_score = sdmetrics.copy()
     fidelity_source = pd.Series("", index=df.index, dtype=object)
     fidelity_source.loc[sdmetrics.notna()] = "SDMetrics overall"
     fallback_parts = []
     if "marginal_cont_ks_mean" in df.columns:
-        cont_score = 1.0 - pd.to_numeric(df["marginal_cont_ks_mean"], errors="coerce").clip(lower=0.0, upper=1.0)
+        cont_score = 1.0 - pd.to_numeric(df["marginal_cont_ks_mean"], errors="coerce").clip(
+            lower=0.0, upper=1.0
+        )
         fallback_parts.append(cont_score.rename("cont"))
     if "marginal_cat_js_mean" in df.columns:
-        cat_score = 1.0 - pd.to_numeric(df["marginal_cat_js_mean"], errors="coerce").clip(lower=0.0, upper=1.0)
+        cat_score = 1.0 - pd.to_numeric(df["marginal_cat_js_mean"], errors="coerce").clip(
+            lower=0.0, upper=1.0
+        )
         fallback_parts.append(cat_score.rename("cat"))
     if fallback_parts:
         fidelity_fallback = pd.concat(fallback_parts, axis=1).mean(axis=1, skipna=True)
@@ -197,7 +206,11 @@ def _derive_research_scores(results_df: pd.DataFrame) -> pd.DataFrame:
         ],
     )
 
-    cond_score = pd.to_numeric(df["cond_sat_mean"], errors="coerce") if "cond_sat_mean" in df.columns else pd.Series(np.nan, index=df.index)
+    cond_score = (
+        pd.to_numeric(df["cond_sat_mean"], errors="coerce")
+        if "cond_sat_mean" in df.columns
+        else pd.Series(np.nan, index=df.index)
+    )
 
     df["research_utility"] = utility_score
     df["research_utility_source"] = utility_source
@@ -210,7 +223,9 @@ def _derive_research_scores(results_df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def _normalize_columns_per_group(df: pd.DataFrame, group_col: str, value_cols: Sequence[str]) -> pd.DataFrame:
+def _normalize_columns_per_group(
+    df: pd.DataFrame, group_col: str, value_cols: Sequence[str]
+) -> pd.DataFrame:
     out = df.copy()
     for col in value_cols:
         norm_col = f"{col}_norm"
@@ -344,7 +359,13 @@ def plot_support_sparsity_histogram(
     df = pd.read_csv(support_csv_path, index_col=0)
     active_counts = (df.values > 0.5).sum(axis=1)
     fig, ax = plt.subplots(figsize=(6, 4))
-    ax.hist(active_counts, bins=range(0, int(df.shape[1]) + 2), edgecolor="black", alpha=0.7, color="#4C72B0")
+    ax.hist(
+        active_counts,
+        bins=range(0, int(df.shape[1]) + 2),
+        edgecolor="black",
+        alpha=0.7,
+        color="#4C72B0",
+    )
     ax.set_xlabel("# Active Factors per Feature")
     ax.set_ylabel("# Features")
     ax.set_title(title)
@@ -376,8 +397,7 @@ def plot_top_factors_per_feature(
         vals = np.sort(df.values, axis=1)[:, -(rank + 1)]
         label = f"Rank {rank + 1}"
         offset = (rank - (n_ranks - 1) / 2) * bar_height
-        ax.barh(y_pos + offset, vals, height=bar_height,
-                label=label, alpha=0.8 - 0.15 * rank)
+        ax.barh(y_pos + offset, vals, height=bar_height, label=label, alpha=0.8 - 0.15 * rank)
     ax.set_yticks(y_pos)
     ax.set_yticklabels(list(df.index), fontsize=8)
     ax.set_xlabel("Support Probability")
@@ -449,7 +469,11 @@ def plot_basis_usage_histogram(
         return
     counts = df["top_basis_family"].value_counts().sort_index()
     fig, ax = plt.subplots(figsize=(6, 4))
-    ax.bar(counts.index.astype(str), counts.values, color=["#4C72B0", "#55A868", "#C44E52"][: len(counts)])
+    ax.bar(
+        counts.index.astype(str),
+        counts.values,
+        color=["#4C72B0", "#55A868", "#C44E52"][: len(counts)],
+    )
     ax.set_xlabel("Basis family")
     ax.set_ylabel("# Feature-factor pairs")
     ax.set_title(title)
@@ -484,8 +508,15 @@ def plot_support_heatmap_binary(
     for i in range(binary.shape[0]):
         for j in range(binary.shape[1]):
             colour = "white" if binary[i, j] > 0.5 else "#999999"
-            ax.text(j, i, f"{sp.values[i, j]:.2f}", ha="center", va="center",
-                    fontsize=max(5, min(7, 120 // max(binary.shape))), color=colour)
+            ax.text(
+                j,
+                i,
+                f"{sp.values[i, j]:.2f}",
+                ha="center",
+                va="center",
+                fontsize=max(5, min(7, 120 // max(binary.shape))),
+                color=colour,
+            )
     ax.set_xticks(range(sp.shape[1]))
     ax.set_xticklabels(sp.columns, fontsize=7)
     ax.set_yticks(range(sp.shape[0]))
@@ -513,8 +544,9 @@ def plot_factor_semantics(
     families = [c for c in bw.columns if c not in ("feature", "factor")]
     factors = list(sp.columns)
     n_factors = len(factors)
-    fig, axes = plt.subplots(1, n_factors, figsize=(max(8, n_factors * 1.2), max(4, sp.shape[0] * 0.22)),
-                              sharey=True)
+    fig, axes = plt.subplots(
+        1, n_factors, figsize=(max(8, n_factors * 1.2), max(4, sp.shape[0] * 0.22)), sharey=True
+    )
     if n_factors == 1:
         axes = [axes]
     family_colors = {"chebyshev": "#4C72B0", "fourier": "#55A868", "piecewise_linear": "#C44E52"}
@@ -522,7 +554,12 @@ def plot_factor_semantics(
         ax = axes[fi]
         probs = sp[factor_name].values
         active = probs >= threshold
-        ax.barh(range(sp.shape[0]), probs, color=["#2171b5" if a else "#d9d9d9" for a in active], height=0.8)
+        ax.barh(
+            range(sp.shape[0]),
+            probs,
+            color=["#2171b5" if a else "#d9d9d9" for a in active],
+            height=0.8,
+        )
         ax.axvline(threshold, color="red", ls="--", lw=0.8, alpha=0.6)
         ax.set_xlim(0, 1.05)
         ax.set_title(factor_name, fontsize=8)
@@ -577,8 +614,14 @@ def plot_basis_by_feature_type(
         offset = (gi - (len(group_names) - 1) / 2) * width
         bars = ax.bar(x + offset, vals, width * 0.9, label=gname, color=colors.get(gname, "#999"))
         for bar, v in zip(bars, vals):
-            ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.005,
-                    f"{v:.3f}", ha="center", va="bottom", fontsize=7)
+            ax.text(
+                bar.get_x() + bar.get_width() / 2,
+                bar.get_height() + 0.005,
+                f"{v:.3f}",
+                ha="center",
+                va="bottom",
+                fontsize=7,
+            )
     ax.set_xticks(x)
     ax.set_xticklabels([f.replace("_", "\n") for f in families], fontsize=9)
     ax.set_ylabel("Average Weight")
@@ -612,7 +655,9 @@ def plot_interpretability_panel(
     nnz_per_feature = binary.sum(axis=1)
 
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    suptitle = f"Interpretability Panel — {dataset_name}" if dataset_name else "Interpretability Panel"
+    suptitle = (
+        f"Interpretability Panel — {dataset_name}" if dataset_name else "Interpretability Panel"
+    )
     fig.suptitle(suptitle, fontsize=13, y=1.01)
 
     # (0,0) Binarised support heatmap
@@ -660,8 +705,7 @@ def plot_interpretability_panel(
     feat_order = cont_sorted + cat_sorted + other_sorted
     feat_avg = feat_avg.loc[[f for f in feat_order if f in feat_avg.index]]
     if not feat_avg.empty:
-        basis_colors = {"chebyshev": "#E74C3C", "fourier": "#3498DB",
-                        "piecewise_linear": "#2ECC71"}
+        basis_colors = {"chebyshev": "#E74C3C", "fourier": "#3498DB", "piecewise_linear": "#2ECC71"}
         # Reverse so first item (top of list) appears at top of plot
         feat_avg = feat_avg.iloc[::-1]
         y_pos = np.arange(len(feat_avg))
@@ -669,9 +713,16 @@ def plot_interpretability_panel(
         for fam in families:
             vals = feat_avg[fam].values
             colour = basis_colors.get(fam, "#888888")
-            ax.barh(y_pos, vals, left=left, height=0.7, color=colour,
-                    edgecolor="white", linewidth=0.4,
-                    label=fam.replace("_", " ").title())
+            ax.barh(
+                y_pos,
+                vals,
+                left=left,
+                height=0.7,
+                color=colour,
+                edgecolor="white",
+                linewidth=0.4,
+                label=fam.replace("_", " ").title(),
+            )
             left += vals
         ax.set_yticks(y_pos)
         # Shorten long names and annotate type
@@ -738,12 +789,20 @@ def plot_phi_curves(
             active_width = coeff_jk.shape[1]
             if hasattr(generator, "target_widths") and 0 <= j < len(generator.target_widths):
                 active_width = int(generator.target_widths[j])
-            coeff_eff = coeff_jk[:, :active_width] * mask_jk.unsqueeze(0).unsqueeze(1)  # [n_families, active_w, k_max]
+            coeff_eff = coeff_jk[:, :active_width] * mask_jk.unsqueeze(0).unsqueeze(
+                1
+            )  # [n_families, active_w, k_max]
             # basis_stack: [n_points, n_families, k_max]
-            family_phi = torch.einsum("nfk,fwk->nfw", basis_stack, coeff_eff)  # [n_points, n_families, active_w]
+            family_phi = torch.einsum(
+                "nfk,fwk->nfw", basis_stack, coeff_eff
+            )  # [n_points, n_families, active_w]
             if basis_weights is not None:
                 phi_multi = (family_phi * basis_weights[j, k].view(1, -1, 1)).sum(dim=1)
-                top_family = basis_family_names[int(torch.argmax(basis_weights[j, k]).item())] if basis_family_names else "mixed"
+                top_family = (
+                    basis_family_names[int(torch.argmax(basis_weights[j, k]).item())]
+                    if basis_family_names
+                    else "mixed"
+                )
             else:
                 phi_multi = family_phi.mean(dim=1)
                 top_family = "mixed"
@@ -756,7 +815,11 @@ def plot_phi_curves(
             family_phi = torch.einsum("nfk,wk->nfw", basis_stack, coeff_eff)
             if basis_weights is not None:
                 phi_multi = (family_phi * basis_weights[j, k].view(1, -1, 1)).sum(dim=1)
-                top_family = basis_family_names[int(torch.argmax(basis_weights[j, k]).item())] if basis_family_names else "mixed"
+                top_family = (
+                    basis_family_names[int(torch.argmax(basis_weights[j, k]).item())]
+                    if basis_family_names
+                    else "mixed"
+                )
             else:
                 phi_multi = family_phi.mean(dim=1)
                 top_family = "mixed"
@@ -765,8 +828,14 @@ def plot_phi_curves(
             coeff = coeff_jk * mask_jk
             family_phi = torch.einsum("nfk,k->nf", basis_stack, coeff)
             if basis_weights is not None:
-                phi = (family_phi * basis_weights[j, k].view(1, -1)).sum(dim=1).detach().cpu().numpy()
-                top_family = basis_family_names[int(torch.argmax(basis_weights[j, k]).item())] if basis_family_names else "mixed"
+                phi = (
+                    (family_phi * basis_weights[j, k].view(1, -1)).sum(dim=1).detach().cpu().numpy()
+                )
+                top_family = (
+                    basis_family_names[int(torch.argmax(basis_weights[j, k]).item())]
+                    if basis_family_names
+                    else "mixed"
+                )
             else:
                 phi = family_phi.mean(dim=1).detach().cpu().numpy()
                 top_family = "mixed"
@@ -795,7 +864,7 @@ def plot_phi_fancy(
     n_points: int = 300,
     feature_names: Optional[Sequence[str]] = None,
     dataset_name: str = "",
-    model_label: str = "FGKAN",
+    model_label: str = "FG",
 ) -> None:
     """Publication-quality KAN basis decomposition figure.
 
@@ -824,7 +893,8 @@ def plot_phi_fancy(
     nrows = (n_pairs + ncols - 1) // ncols
 
     fig, axes = plt.subplots(
-        nrows, ncols,
+        nrows,
+        ncols,
         figsize=(4.2 * ncols, 3.5 * nrows),
         sharex=True,
     )
@@ -833,16 +903,18 @@ def plot_phi_fancy(
     u = np.linspace(-1.0, 1.0, n_points, dtype=np.float32)
     u_t = torch.tensor(u)
 
-    # Detect architecture: FGKANDecoder vs old CTGAN generator
-    has_hetero_basis = hasattr(decoder, "shared_basis") or (
+    # Detect architecture: FGDecoder vs old CTGAN generator
+    hasattr(decoder, "shared_basis") or (
         hasattr(decoder, "basis") and hasattr(decoder.basis, "stacked")
     )
-    basis_family_names = list(decoder.basis_family_names()) if hasattr(decoder, "basis_family_names") else []
+    basis_family_names = (
+        list(decoder.basis_family_names()) if hasattr(decoder, "basis_family_names") else []
+    )
     n_families = len(basis_family_names)
 
     # Evaluate basis functions: shape [n_points, n_families, k_max]
     if hasattr(decoder, "shared_basis"):
-        # FGKANDecoder path: shared_basis expects [B, m] -> [B, m, F, K]
+        # FGDecoder path: shared_basis expects [B, m] -> [B, m, F, K]
         # We evaluate per-factor by providing a single-factor input
         u_2d = u_t.unsqueeze(1)  # [n_points, 1]
         basis_stack = decoder.shared_basis(u_2d)[:, 0]  # [n_points, F, K]
@@ -895,7 +967,11 @@ def plot_phi_fancy(
                 family_phi = torch.einsum("fwk,nfk->nfw", coeff_jk_m, basis_stack)  # [n, f, w]
 
             # Mean over output width for visualization
-            tw = int(decoder.target_widths[j]) if hasattr(decoder, "target_widths") else family_phi.shape[-1]
+            tw = (
+                int(decoder.target_widths[j])
+                if hasattr(decoder, "target_widths")
+                else family_phi.shape[-1]
+            )
             family_phi_avg = family_phi[:, :, :tw].mean(dim=-1)  # [n_points, n_families]
         elif coeff.ndim == 3:
             coeff_jk = coeff[j, k]  # [k_max] (1D)
@@ -937,21 +1013,34 @@ def plot_phi_fancy(
             if w_fam is not None:
                 curve = curve * w_fam[fi]
             ax.fill_between(u, 0, curve, alpha=0.12, color=color, linewidth=0)
-            ax.plot(u, curve, color=color, linewidth=1.0, alpha=0.7,
-                    label=f"{label}{weight_str}")
+            ax.plot(u, curve, color=color, linewidth=1.0, alpha=0.7, label=f"{label}{weight_str}")
 
         # Combined phi (bold)
         ax.plot(u, combined, color="#333333", linewidth=2.0, alpha=0.9, label="Combined $\\phi$")
 
         # Base (linear) component (dashed)
         if np.abs(base_curve).max() > 1e-6:
-            ax.plot(u, base_curve, color="#999999", linewidth=1.2, linestyle="--",
-                    alpha=0.7, label="Base (linear)")
+            ax.plot(
+                u,
+                base_curve,
+                color="#999999",
+                linewidth=1.2,
+                linestyle="--",
+                alpha=0.7,
+                label="Base (linear)",
+            )
 
         # Total = combined + base
         total = combined + base_curve
-        ax.plot(u, total, color="black", linewidth=1.5, alpha=0.6, linestyle=":",
-                label="Total $\\phi + \\mathrm{base}$")
+        ax.plot(
+            u,
+            total,
+            color="black",
+            linewidth=1.5,
+            alpha=0.6,
+            linestyle=":",
+            label="Total $\\phi + \\mathrm{base}$",
+        )
 
         ax.axhline(0.0, color="0.8", linewidth=0.6, linestyle="-", zorder=0)
 
@@ -966,8 +1055,10 @@ def plot_phi_fancy(
             top_fi = int(np.argmax(w_fam))
             dominant = basis_family_names[top_fi].replace("_", "-")
         ax.set_title(
-            f"F{k+1} → {target_name}" + (f"\n[{dominant}]" if dominant else ""),
-            fontsize=8.5, fontweight="medium", pad=4,
+            f"F{k + 1} → {target_name}" + (f"\n[{dominant}]" if dominant else ""),
+            fontsize=8.5,
+            fontweight="medium",
+            pad=4,
         )
         if idx >= (nrows - 1) * ncols:
             ax.set_xlabel("$u_k$", fontsize=9)
@@ -976,8 +1067,14 @@ def plot_phi_fancy(
 
         # Inside legend only for first panel
         if idx == 0:
-            ax.legend(fontsize=5.5, loc="best", frameon=True, fancybox=True,
-                      framealpha=0.85, edgecolor="none")
+            ax.legend(
+                fontsize=5.5,
+                loc="best",
+                frameon=True,
+                fancybox=True,
+                framealpha=0.85,
+                edgecolor="none",
+            )
 
     # Hide unused panels
     for idx in range(n_pairs, nrows * ncols):
@@ -1020,7 +1117,7 @@ def plot_distributions(
     synth_df: pd.DataFrame,
     cols_to_plot: Sequence[str],
     out_path: Path,
-    model_label: str = "FGKAN",
+    model_label: str = "FG",
 ) -> None:
     cols = [c for c in cols_to_plot if c in real_df.columns and c in synth_df.columns]
     if not cols:
@@ -1036,8 +1133,12 @@ def plot_distributions(
             ax.hist(r, bins=20, alpha=0.45, label="Real", color="#1f77b4", density=True)
             ax.hist(s, bins=20, alpha=0.45, label=model_label, color="#ff7f0e", density=True)
         elif sns is not None:
-            sns.kdeplot(x=r, fill=True, label="Real", ax=ax, color="#1f77b4", alpha=0.45, linewidth=1.4)
-            sns.kdeplot(x=s, fill=True, label=model_label, ax=ax, color="#ff7f0e", alpha=0.45, linewidth=1.4)
+            sns.kdeplot(
+                x=r, fill=True, label="Real", ax=ax, color="#1f77b4", alpha=0.45, linewidth=1.4
+            )
+            sns.kdeplot(
+                x=s, fill=True, label=model_label, ax=ax, color="#ff7f0e", alpha=0.45, linewidth=1.4
+            )
         else:
             ax.hist(r, bins=30, alpha=0.45, label="Real", color="#1f77b4", density=True)
             ax.hist(s, bins=30, alpha=0.45, label=model_label, color="#ff7f0e", density=True)
@@ -1071,7 +1172,11 @@ def plot_correlation_heatmaps(
     mats = [real_corr, synth_corr, abs_diff]
     cmaps = ["RdBu_r", "RdBu_r", "rocket_r"]
     vmins = [-1.0, -1.0, 0.0]
-    vmaxs = [1.0, 1.0, float(np.nanmax(abs_diff.to_numpy())) if np.isfinite(abs_diff.to_numpy()).any() else 1.0]
+    vmaxs = [
+        1.0,
+        1.0,
+        float(np.nanmax(abs_diff.to_numpy())) if np.isfinite(abs_diff.to_numpy()).any() else 1.0,
+    ]
 
     for ax, mat, label, cmap, vmin, vmax in zip(axes, mats, labels, cmaps, vmins, vmaxs):
         if sns is not None:
@@ -1110,8 +1215,17 @@ def plot_distribution_small_multiples(
     out_path: Path,
     model_order: Optional[Sequence[str]] = None,
 ) -> None:
-    cols = [c for c in columns if c in real_df.columns and any(c in df.columns for df in synth_by_model.values())]
-    models = [m for m in (model_order or _ordered_model_names(list(synth_by_model.keys()))) if str(m).lower() in synth_by_model]
+    synth_by_model = {_model_key(name): frame for name, frame in synth_by_model.items()}
+    cols = [
+        c
+        for c in columns
+        if c in real_df.columns and any(c in df.columns for df in synth_by_model.values())
+    ]
+    models = [
+        _model_key(m)
+        for m in (model_order or _ordered_model_names(list(synth_by_model.keys())))
+        if _model_key(m) in synth_by_model
+    ]
     if not cols or not models:
         return
 
@@ -1129,11 +1243,17 @@ def plot_distribution_small_multiples(
         real_vals = pd.to_numeric(real_df[col], errors="coerce").dropna().to_numpy()
         for col_idx, model_name in enumerate(models):
             ax = axes[row_idx, col_idx]
-            synth_df = synth_by_model[str(model_name).lower()]
-            synth_vals = pd.to_numeric(synth_df[col], errors="coerce").dropna().to_numpy() if col in synth_df.columns else np.array([])
+            synth_df = synth_by_model[_model_key(model_name)]
+            synth_vals = (
+                pd.to_numeric(synth_df[col], errors="coerce").dropna().to_numpy()
+                if col in synth_df.columns
+                else np.array([])
+            )
 
             if _can_kde(real_vals) and sns is not None:
-                sns.kdeplot(x=real_vals, ax=ax, color="#777777", fill=True, alpha=0.25, linewidth=0.0)
+                sns.kdeplot(
+                    x=real_vals, ax=ax, color="#777777", fill=True, alpha=0.25, linewidth=0.0
+                )
                 sns.kdeplot(x=real_vals, ax=ax, color="#666666", linewidth=1.1)
             elif real_vals.size > 0:
                 ax.hist(real_vals, bins=30, density=True, color="#bdbdbd", alpha=0.45)
@@ -1143,10 +1263,21 @@ def plot_distribution_small_multiples(
                 if legend_handles is None:
                     legend_handles = synth_line.lines[-1]
             elif synth_vals.size > 0:
-                ax.hist(synth_vals, bins=30, density=True, histtype="step", color="#c1121f", linewidth=2.0)
+                ax.hist(
+                    synth_vals,
+                    bins=30,
+                    density=True,
+                    histtype="step",
+                    color="#c1121f",
+                    linewidth=2.0,
+                )
 
             if row_idx == 0:
-                ax.set_title(_model_display_name(model_name), fontsize=11, fontweight="bold" if str(model_name).lower() == "fgkan_ctgan" else None)
+                ax.set_title(
+                    _model_display_name(model_name),
+                    fontsize=11,
+                    fontweight="bold" if _model_key(model_name) == "fg_ctgan" else None,
+                )
             if col_idx == 0:
                 ax.set_ylabel(f"{col}\nDensity")
             else:
@@ -1156,7 +1287,7 @@ def plot_distribution_small_multiples(
             else:
                 ax.set_xlabel("")
             ax.grid(True, axis="y", alpha=0.18)
-            if str(model_name).lower() == "fgkan_ctgan":
+            if _model_key(model_name) == "fg_ctgan":
                 for spine in ax.spines.values():
                     spine.set_linewidth(1.6)
                     spine.set_edgecolor("#0b5d7a")
@@ -1179,8 +1310,17 @@ def plot_correlation_error_heatmaps(
     out_path: Path,
     model_order: Optional[Sequence[str]] = None,
 ) -> None:
-    cols = [c for c in cols_to_plot if c in real_df.columns and all(c in df.columns for df in synth_by_model.values())]
-    models = [m for m in (model_order or _ordered_model_names(list(synth_by_model.keys()))) if str(m).lower() in synth_by_model]
+    synth_by_model = {_model_key(name): frame for name, frame in synth_by_model.items()}
+    cols = [
+        c
+        for c in cols_to_plot
+        if c in real_df.columns and all(c in df.columns for df in synth_by_model.values())
+    ]
+    models = [
+        _model_key(m)
+        for m in (model_order or _ordered_model_names(list(synth_by_model.keys())))
+        if _model_key(m) in synth_by_model
+    ]
     if len(cols) < 2 or not models:
         return
 
@@ -1188,20 +1328,24 @@ def plot_correlation_error_heatmaps(
     diffs = {}
     vmax = 0.0
     for model_name in models:
-        synth_corr = _as_numeric(synth_by_model[str(model_name).lower()], cols).fillna(0.0).corr().fillna(0.0)
+        synth_corr = (
+            _as_numeric(synth_by_model[_model_key(model_name)], cols).fillna(0.0).corr().fillna(0.0)
+        )
         diff = (real_corr - synth_corr).abs()
-        diffs[str(model_name).lower()] = diff
+        diffs[_model_key(model_name)] = diff
         vmax = max(vmax, float(np.nanmax(diff.to_numpy())))
     vmax = max(vmax, 1e-6)
 
     ncols = min(3, len(models))
     nrows = int(np.ceil(len(models) / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(5.1 * ncols, 4.7 * nrows), squeeze=False, sharex=True, sharey=True)
+    fig, axes = plt.subplots(
+        nrows, ncols, figsize=(5.1 * ncols, 4.7 * nrows), squeeze=False, sharex=True, sharey=True
+    )
     mask = np.triu(np.ones((len(cols), len(cols)), dtype=bool), k=1)
     mappable = None
 
     for ax, model_name in zip(axes.ravel(), models):
-        diff = diffs[str(model_name).lower()]
+        diff = diffs[_model_key(model_name)]
         if sns is not None:
             hm = sns.heatmap(
                 diff,
@@ -1228,17 +1372,23 @@ def plot_correlation_error_heatmaps(
         ax.set_title(
             f"{_model_display_name(model_name)} | mean Δ={mean_delta:.3f}",
             fontsize=10.5,
-            color="#0b5d7a" if str(model_name).lower() == "fgkan_ctgan" else "black",
-            fontweight="bold" if str(model_name).lower() == "fgkan_ctgan" else None,
+            color="#0b5d7a" if _model_key(model_name) == "fg_ctgan" else "black",
+            fontweight="bold" if _model_key(model_name) == "fg_ctgan" else None,
         )
         ax.tick_params(axis="x", rotation=45, labelsize=8)
         ax.tick_params(axis="y", labelsize=8)
 
-    for ax in axes.ravel()[len(models):]:
+    for ax in axes.ravel()[len(models) :]:
         ax.axis("off")
 
     if mappable is not None:
-        fig.colorbar(mappable, ax=axes.ravel().tolist(), fraction=0.025, pad=0.02, label="|Corr(real) - Corr(fake)|")
+        fig.colorbar(
+            mappable,
+            ax=axes.ravel().tolist(),
+            fraction=0.025,
+            pad=0.02,
+            label="|Corr(real) - Corr(fake)|",
+        )
     if sns is not None:
         sns.despine(fig=fig, left=True, bottom=True)
     _save_close(fig, out_path)
@@ -1266,7 +1416,7 @@ def plot_manifold_overlap(
     real_part = real_df.iloc[rng.choice(len(real_df), size=n_real, replace=False)][cols].copy()
     synth_part = synth_df.iloc[rng.choice(len(synth_df), size=n_synth, replace=False)][cols].copy()
     real_part["__source__"] = "Real"
-    synth_part["__source__"] = "FGKAN"
+    synth_part["__source__"] = "FG"
     both = pd.concat([real_part, synth_part], axis=0, ignore_index=True)
     y = both["__source__"].to_numpy()
     x_raw = both.drop(columns=["__source__"])
@@ -1322,14 +1472,14 @@ def plot_manifold_overlap(
             x="x",
             y="y",
             hue="source",
-            palette={"Real": "#1f77b4", "FGKAN": "#ff7f0e"},
+            palette={"Real": "#1f77b4", "FG": "#ff7f0e"},
             alpha=0.55,
             s=24,
             linewidth=0.0,
             ax=ax,
         )
     else:
-        for source, color in [("Real", "#1f77b4"), ("FGKAN", "#ff7f0e")]:
+        for source, color in [("Real", "#1f77b4"), ("FG", "#ff7f0e")]:
             sub = emb_df[emb_df["source"] == source]
             ax.scatter(sub["x"], sub["y"], label=source, color=color, alpha=0.55, s=24)
         ax.legend(loc="best", frameon=False)
@@ -1372,11 +1522,15 @@ def plot_dcr_histogram(
 
     fig, ax = plt.subplots(figsize=(7.6, 5.2))
     if sns is not None and len(min_dists) > 2:
-        sns.histplot(min_dists, bins=40, stat="density", color="#ff7f0e", alpha=0.35, ax=ax, label="FGKAN")
+        sns.histplot(
+            min_dists, bins=40, stat="density", color="#ff7f0e", alpha=0.35, ax=ax, label="FG"
+        )
         sns.kdeplot(min_dists, color="#d62728", linewidth=1.7, ax=ax)
     else:
-        ax.hist(min_dists, bins=40, density=True, color="#ff7f0e", alpha=0.35, label="FGKAN")
-    ax.axvline(dcr_mean, color="#1f77b4", linestyle="--", linewidth=1.6, label=f"Mean={dcr_mean:.4f}")
+        ax.hist(min_dists, bins=40, density=True, color="#ff7f0e", alpha=0.35, label="FG")
+    ax.axvline(
+        dcr_mean, color="#1f77b4", linestyle="--", linewidth=1.6, label=f"Mean={dcr_mean:.4f}"
+    )
     ax.axvline(dcr_p5, color="#2ca02c", linestyle=":", linewidth=1.8, label=f"P5={dcr_p5:.4f}")
     ax.set_xlabel("Distance to Closest Real Record")
     ax.set_ylabel("Density")
@@ -1415,7 +1569,7 @@ def plot_seed_errorbar(
         markersize=7,
     )
     ax.set_xticks(x)
-    ax.set_xticklabels(agg["model"].astype(str).tolist(), rotation=20, ha="right")
+    ax.set_xticklabels(agg["model"].map(_model_display_name).tolist(), rotation=20, ha="right")
     ax.set_ylabel(metric_col)
     ax.set_title(f"Seed Stability ({metric_col}: mean ± std)")
     if sns is not None:
@@ -1441,7 +1595,16 @@ def plot_seed_boxplot(
     if sns is not None:
         sns.boxplot(data=df, x="model", y=metric_col, ax=ax, color="#dbe9f4", showfliers=False)
         if "dataset" in df.columns:
-            sns.stripplot(data=df, x="model", y=metric_col, hue="dataset", dodge=False, alpha=0.55, size=4, ax=ax)
+            sns.stripplot(
+                data=df,
+                x="model",
+                y=metric_col,
+                hue="dataset",
+                dodge=False,
+                alpha=0.55,
+                size=4,
+                ax=ax,
+            )
             handles, labels = ax.get_legend_handles_labels()
             if handles:
                 ax.legend(handles, labels, loc="best", frameon=False, fontsize=8, title="dataset")
@@ -1463,7 +1626,11 @@ def plot_dataset_summary_violin(
     out_path: Path,
     metric_col: str = "corr_error",
 ) -> None:
-    if metric_col not in results_df.columns or "model" not in results_df.columns or "dataset" not in results_df.columns:
+    if (
+        metric_col not in results_df.columns
+        or "model" not in results_df.columns
+        or "dataset" not in results_df.columns
+    ):
         return
     df = results_df[["dataset", "model", metric_col]].copy()
     df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=["dataset", "model", metric_col])
@@ -1474,8 +1641,12 @@ def plot_dataset_summary_violin(
     agg = df.groupby(["dataset", "model"], as_index=False)[metric_col].mean()
     fig, ax = plt.subplots(figsize=(9.0, 5.4))
     if sns is not None:
-        sns.violinplot(data=agg, x="model", y=metric_col, inner="box", cut=0, ax=ax, color="#d7e7f3")
-        sns.stripplot(data=agg, x="model", y=metric_col, hue="dataset", dodge=False, alpha=0.6, size=4, ax=ax)
+        sns.violinplot(
+            data=agg, x="model", y=metric_col, inner="box", cut=0, ax=ax, color="#d7e7f3"
+        )
+        sns.stripplot(
+            data=agg, x="model", y=metric_col, hue="dataset", dodge=False, alpha=0.6, size=4, ax=ax
+        )
         handles, labels = ax.get_legend_handles_labels()
         if handles:
             ax.legend(handles, labels, loc="best", frameon=False, fontsize=8, title="dataset")
@@ -1498,7 +1669,11 @@ def plot_pareto(
     x_col: str = "train_wall_clock_sec",
     y_col: str = "corr_error",
 ) -> None:
-    if x_col not in results_df.columns or y_col not in results_df.columns or "model" not in results_df.columns:
+    if (
+        x_col not in results_df.columns
+        or y_col not in results_df.columns
+        or "model" not in results_df.columns
+    ):
         return
     df = results_df[[x_col, y_col, "model"]].copy()
     df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=[x_col, y_col, "model"])
@@ -1516,7 +1691,7 @@ def plot_pareto(
         ax.scatter(g[x_col], g[y_col], color=c, s=35, alpha=0.22, linewidth=0.0)
         mx = float(g[x_col].mean())
         my = float(g[y_col].mean())
-        marker = "*" if str(model_name).lower() == "fgkan_ctgan" else "o"
+        marker = "*" if _model_key(model_name) == "fg_ctgan" else "o"
         size = 280 if marker == "*" else 95
         ax.scatter(
             [mx],
@@ -1526,16 +1701,23 @@ def plot_pareto(
             marker=marker,
             edgecolor="black",
             linewidth=0.7,
-            label=str(model_name),
+            label=_model_display_name(model_name),
             zorder=5,
         )
-        ax.text(mx, my, f" {model_name}", va="center", fontsize=9)
+        ax.text(mx, my, f" {_model_display_name(model_name)}", va="center", fontsize=9)
         mean_rows.append({"model": model_name, x_col: mx, y_col: my})
 
     mean_df = pd.DataFrame(mean_rows)
     frontier = _pareto_frontier(mean_df, x_col=x_col, y_col=y_col)
     if len(frontier) >= 2:
-        ax.plot(frontier[x_col], frontier[y_col], color="black", linewidth=1.4, linestyle="--", label="Pareto Frontier")
+        ax.plot(
+            frontier[x_col],
+            frontier[y_col],
+            color="black",
+            linewidth=1.4,
+            linestyle="--",
+            label="Pareto Frontier",
+        )
 
     ax.set_xlabel(x_col)
     ax.set_ylabel(y_col)
@@ -1550,21 +1732,10 @@ def plot_pareto(
 # Fancy multi-panel efficiency vs utility figure (publication-quality)
 # ---------------------------------------------------------------------------
 
-_MODEL_DISPLAY = {
-    "fgkan_ctgan": "FGKAN-CTGAN",
-    "fgkan_tvae": "FGKAN-TVAE",
-    FGKAN_TABDDPM: "FGKAN-TabDDPM",
-    FGKAN_TABDDPM_LOWER: "FGKAN-TabDDPM",
-    "ctgan": "CTGAN",
-    "tvae": "TVAE",
-    "tabddpm": "TabDDPM",
-}
-
 _MODEL_MARKERS = {
-    "fgkan_ctgan": "D",
-    "fgkan_tvae": "s",
-    FGKAN_TABDDPM: "P",
-    FGKAN_TABDDPM_LOWER: "P",
+    "fg_ctgan": "D",
+    "fg_tvae": "s",
+    FG_TABDDPM: "P",
     "ctgan": "o",
     "tvae": "v",
     "tabddpm": "h",
@@ -1636,7 +1807,7 @@ def plot_efficiency_utility_grid(
     nrows = (n_panels + ncols - 1) // ncols
 
     df = results_df.copy()
-    df["model"] = df["model"].astype(str).str.lower()
+    df["model"] = df["model"].map(_model_key)
     has_dataset = "dataset" in df.columns
     if has_dataset:
         df["dataset"] = df["dataset"].astype(str)
@@ -1657,7 +1828,8 @@ def plot_efficiency_utility_grid(
     palette = _build_model_palette(model_names)
 
     fig, axes = plt.subplots(
-        nrows, ncols,
+        nrows,
+        ncols,
         figsize=(6.5 * ncols, 5.5 * nrows),
         constrained_layout=True,
     )
@@ -1676,15 +1848,12 @@ def plot_efficiency_utility_grid(
         label_str = _METRIC_LABELS.get(metric, metric)
 
         # --- aggregate to per-model means and stds across datasets ---
-        model_agg = (
-            panel_df.groupby("model", as_index=False)
-            .agg(
-                time_mean=(time_col, "mean"),
-                time_std=(time_col, "std"),
-                metric_mean=(metric, "mean"),
-                metric_std=(metric, "std"),
-                n_datasets=(metric, "count"),
-            )
+        model_agg = panel_df.groupby("model", as_index=False).agg(
+            time_mean=(time_col, "mean"),
+            time_std=(time_col, "std"),
+            metric_mean=(metric, "mean"),
+            metric_std=(metric, "std"),
+            n_datasets=(metric, "count"),
         )
         model_agg["time_std"] = model_agg["time_std"].fillna(0)
         model_agg["metric_std"] = model_agg["metric_std"].fillna(0)
@@ -1697,8 +1866,14 @@ def plot_efficiency_utility_grid(
             c = palette[model_name]
             marker = _MODEL_MARKERS.get(model_name, "o")
             ax.scatter(
-                mg[time_col], mg[metric],
-                color=c, marker=marker, s=18, alpha=0.15, linewidth=0, zorder=2,
+                mg[time_col],
+                mg[metric],
+                color=c,
+                marker=marker,
+                s=18,
+                alpha=0.15,
+                linewidth=0,
+                zorder=2,
             )
 
         # --- bold model-level mean points with error bars ---
@@ -1709,16 +1884,28 @@ def plot_efficiency_utility_grid(
             marker = _MODEL_MARKERS.get(model_name, "o")
             mx, my = row["time_mean"], row["metric_mean"]
             ax.errorbar(
-                mx, my,
+                mx,
+                my,
                 xerr=row["time_std"] if row["time_std"] > 0 else None,
                 yerr=row["metric_std"] if row["metric_std"] > 0 else None,
-                fmt="none", ecolor=c, elinewidth=1.0, capsize=3, capthick=0.8,
-                alpha=0.5, zorder=4,
+                fmt="none",
+                ecolor=c,
+                elinewidth=1.0,
+                capsize=3,
+                capthick=0.8,
+                alpha=0.5,
+                zorder=4,
             )
             ax.scatter(
-                [mx], [my],
-                color=c, marker=marker, s=140, alpha=0.95,
-                edgecolor="white", linewidth=0.8, zorder=5,
+                [mx],
+                [my],
+                color=c,
+                marker=marker,
+                s=140,
+                alpha=0.95,
+                edgecolor="white",
+                linewidth=0.8,
+                zorder=5,
             )
             annotations.append((model_name, mx, my, c))
 
@@ -1727,37 +1914,49 @@ def plot_efficiency_utility_grid(
             if higher_better:
                 frontier = _pareto_frontier_maximize(
                     model_agg.rename(columns={"time_mean": time_col, "metric_mean": metric}),
-                    x_col=time_col, y_col=metric,
+                    x_col=time_col,
+                    y_col=metric,
                 )
             else:
                 frontier = _pareto_frontier(
                     model_agg.rename(columns={"time_mean": time_col, "metric_mean": metric}),
-                    x_col=time_col, y_col=metric,
+                    x_col=time_col,
+                    y_col=metric,
                 )
             if len(frontier) >= 2:
                 ax.plot(
-                    frontier[time_col], frontier[metric],
-                    color="#333333", linewidth=1.6, linestyle="--", alpha=0.5,
+                    frontier[time_col],
+                    frontier[metric],
+                    color="#333333",
+                    linewidth=1.6,
+                    linestyle="--",
+                    alpha=0.5,
                     zorder=3,
                 )
                 fill_ref = frontier[metric].max() if not higher_better else frontier[metric].min()
                 ax.fill_between(
-                    frontier[time_col], frontier[metric], fill_ref,
-                    color="#333333", alpha=0.03, zorder=1,
+                    frontier[time_col],
+                    frontier[metric],
+                    fill_ref,
+                    color="#333333",
+                    alpha=0.03,
+                    zorder=1,
                 )
 
         # --- smart annotation placement ---
         # Sort annotations and alternate offset directions to reduce overlap
         annotations.sort(key=lambda t: t[1])  # sort by x
         for ai, (model_name, mx, my, c) in enumerate(annotations):
-            display = _MODEL_DISPLAY.get(model_name, model_name)
+            display = _model_display_name(model_name)
             y_offset = 8 if ai % 2 == 0 else -12
             ax.annotate(
                 display,
                 xy=(mx, my),
-                xytext=(8, y_offset), textcoords="offset points",
-                fontsize=7.5, fontweight="semibold",
-                color=c[:3] if hasattr(c, '__len__') and len(c) >= 3 else c,
+                xytext=(8, y_offset),
+                textcoords="offset points",
+                fontsize=7.5,
+                fontweight="semibold",
+                color=c[:3] if hasattr(c, "__len__") and len(c) >= 3 else c,
                 bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="none", alpha=0.8),
                 arrowprops=dict(arrowstyle="-", color="#aaaaaa", lw=0.5),
                 zorder=6,
@@ -1782,17 +1981,24 @@ def plot_efficiency_utility_grid(
     for m in model_names:
         c = palette[m]
         marker = _MODEL_MARKERS.get(m, "o")
-        display = _MODEL_DISPLAY.get(m, m)
+        display = _model_display_name(m)
         legend_handles.append(
-            Line2D([0], [0], marker=marker, color="none", markerfacecolor=c,
-                   markeredgecolor="white", markersize=9, label=display)
+            Line2D(
+                [0],
+                [0],
+                marker=marker,
+                color="none",
+                markerfacecolor=c,
+                markeredgecolor="white",
+                markersize=9,
+                label=display,
+            )
         )
     # --- note missing models ---
     if missing_time_models:
-        missing_display = ", ".join(_MODEL_DISPLAY.get(m, m) for m in missing_time_models)
+        missing_display = ", ".join(_model_display_name(m) for m in missing_time_models)
         legend_handles.append(
-            Line2D([0], [0], marker="none", color="none",
-                   label=f"[No timing: {missing_display}]")
+            Line2D([0], [0], marker="none", color="none", label=f"[No timing: {missing_display}]")
         )
 
     fig.legend(
@@ -1809,7 +2015,9 @@ def plot_efficiency_utility_grid(
     )
     fig.suptitle(
         "Training Efficiency vs. Synthetic Data Quality",
-        fontsize=14, fontweight="bold", y=1.02,
+        fontsize=14,
+        fontweight="bold",
+        y=1.02,
     )
 
     _save_close(fig, out_path)
@@ -1823,7 +2031,9 @@ def plot_fidelity_vs_utility_scatter(
     required = {"dataset", "model", "research_fidelity", "research_utility"}
     if not required.issubset(df.columns):
         return
-    df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=["dataset", "model", "research_fidelity", "research_utility"])
+    df = df.replace([np.inf, -np.inf], np.nan).dropna(
+        subset=["dataset", "model", "research_fidelity", "research_utility"]
+    )
     if df.empty:
         return
 
@@ -1849,7 +2059,7 @@ def plot_fidelity_vs_utility_scatter(
             continue
         for _, row in sub.iterrows():
             model_name = str(row["model"]).lower()
-            marker = "*" if model_name == "fgkan_ctgan" else "o"
+            marker = "*" if model_name == "fg_ctgan" else "o"
             size = 260 if marker == "*" else 90
             ax.scatter(
                 row["research_fidelity"],
@@ -1868,15 +2078,24 @@ def plot_fidelity_vs_utility_scatter(
                 fontsize=8.8,
                 va="center",
             )
-        frontier = _pareto_frontier_maximize(sub, x_col="research_fidelity", y_col="research_utility")
+        frontier = _pareto_frontier_maximize(
+            sub, x_col="research_fidelity", y_col="research_utility"
+        )
         if len(frontier) >= 2:
-            ax.plot(frontier["research_fidelity"], frontier["research_utility"], linestyle="--", linewidth=1.4, color="black", alpha=0.8)
+            ax.plot(
+                frontier["research_fidelity"],
+                frontier["research_utility"],
+                linestyle="--",
+                linewidth=1.4,
+                color="black",
+                alpha=0.8,
+            )
         ax.set_title(str(dataset))
         ax.set_xlabel("Fidelity")
         ax.set_ylabel("Utility")
         ax.grid(True, alpha=0.2)
 
-    for ax in axes.ravel()[len(datasets):]:
+    for ax in axes.ravel()[len(datasets) :]:
         ax.axis("off")
     if sns is not None:
         sns.despine(fig=fig)
@@ -1888,7 +2107,14 @@ def plot_metric_radar_grid(
     out_path: Path,
 ) -> None:
     df = _derive_research_scores(results_df)
-    required = {"dataset", "model", "research_utility", "research_fidelity", "research_correlation", "research_privacy"}
+    required = {
+        "dataset",
+        "model",
+        "research_utility",
+        "research_fidelity",
+        "research_correlation",
+        "research_privacy",
+    }
     if not required.issubset(df.columns):
         return
     df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=["dataset", "model"], how="any")
@@ -1918,7 +2144,9 @@ def plot_metric_radar_grid(
 
     ncols = min(3, len(datasets))
     nrows = int(np.ceil(len(datasets) / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(5.2 * ncols, 4.9 * nrows), squeeze=False, subplot_kw={"polar": True})
+    fig, axes = plt.subplots(
+        nrows, ncols, figsize=(5.2 * ncols, 4.9 * nrows), squeeze=False, subplot_kw={"polar": True}
+    )
 
     legend_handles = []
     legend_labels = []
@@ -1947,17 +2175,17 @@ def plot_metric_radar_grid(
                 closed_angles,
                 values,
                 color=palette.get(model_name, "#7f7f7f"),
-                linewidth=2.8 if model_name == "fgkan_ctgan" else 1.4,
-                linestyle="-" if model_name == "fgkan_ctgan" else "--",
-                alpha=0.95 if model_name == "fgkan_ctgan" else 0.82,
+                linewidth=2.8 if model_name == "fg_ctgan" else 1.4,
+                linestyle="-" if model_name == "fg_ctgan" else "--",
+                alpha=0.95 if model_name == "fg_ctgan" else 0.82,
             )[0]
-            if model_name == "fgkan_ctgan":
+            if model_name == "fg_ctgan":
                 ax.fill(closed_angles, values, color=palette.get(model_name, "#0b5d7a"), alpha=0.14)
             if model_name not in legend_labels:
                 legend_handles.append(line)
                 legend_labels.append(model_name)
 
-    for ax in axes.ravel()[len(datasets):]:
+    for ax in axes.ravel()[len(datasets) :]:
         ax.axis("off")
 
     if legend_handles:
@@ -1979,14 +2207,19 @@ def plot_core_metric_comparison(
     metrics: Optional[Sequence[str]] = None,
 ) -> None:
     """Paper main figure: cross-model comparison of core metrics across datasets."""
-    models = [str(m).lower() for m in (models or ["fgkan_ctgan", "fgkan_tvae", "fgkan-TabDDPM", "ctgan", "tvae", "tabddpm"])]
-    metrics = list(metrics or ["sdmetrics_overall", "corr_error", "conditional_cont_ks_mean", "cond_sat_mean"])
+    models = [
+        _model_key(m)
+        for m in (models or ["fg_ctgan", "fg_tvae", "fg_ddpm", "ctgan", "tvae", "tabddpm"])
+    ]
+    metrics = list(
+        metrics or ["sdmetrics_overall", "corr_error", "conditional_cont_ks_mean", "cond_sat_mean"]
+    )
     keep = [m for m in metrics if m in results_df.columns]
     if not keep or "dataset" not in results_df.columns or "model" not in results_df.columns:
         return
 
     df = results_df.copy()
-    df["model"] = df["model"].astype(str).str.lower()
+    df["model"] = df["model"].map(_model_key)
     df = df[df["model"].isin(models)]
     for metric in keep:
         df[metric] = pd.to_numeric(df[metric], errors="coerce")
@@ -1995,11 +2228,13 @@ def plot_core_metric_comparison(
         return
 
     agg = df.groupby(["dataset", "model"], as_index=False)[keep].mean(numeric_only=True)
-    melted = agg.melt(id_vars=["dataset", "model"], value_vars=keep, var_name="metric", value_name="value").dropna()
+    melted = agg.melt(
+        id_vars=["dataset", "model"], value_vars=keep, var_name="metric", value_name="value"
+    ).dropna()
     if melted.empty:
         return
 
-    palette = {m: "#c44e52" if m.startswith("fgkan_") else "#7f7f7f" for m in models}
+    palette = {m: "#c44e52" if m.startswith("fg_") else "#7f7f7f" for m in models}
     present_models = [m for m in models if m in set(melted["model"].astype(str).str.lower())]
     if len(present_models) <= 1:
         n_panels = max(1, melted["dataset"].nunique())
@@ -2007,7 +2242,9 @@ def plot_core_metric_comparison(
         for ax, dataset in zip(axes.ravel(), sorted(melted["dataset"].unique())):
             subset = melted[melted["dataset"] == dataset]
             model_name = str(subset["model"].iloc[0]).lower()
-            sns.barplot(data=subset, x="metric", y="value", color=palette.get(model_name, "#4c72b0"), ax=ax)
+            sns.barplot(
+                data=subset, x="metric", y="value", color=palette.get(model_name, "#4c72b0"), ax=ax
+            )
             ax.set_title(str(dataset))
             ax.set_xlabel("")
             ax.tick_params(axis="x", rotation=25)
@@ -2026,7 +2263,7 @@ def plot_core_metric_comparison(
         col="dataset",
         col_wrap=min(3, max(1, melted["dataset"].nunique())),
         dodge=0.35,
-        markers=["D" if m == "fgkan_ctgan" else "o" for m in present_models],
+        markers=["D" if m == "fg_ctgan" else "o" for m in present_models],
         linestyles="none",
         palette=palette,
         height=3.8,
@@ -2058,15 +2295,17 @@ def plot_continuous_column_compare(
             if sns is not None:
                 sns.kdeplot(x=real_vals, ax=ax, label="real", color="black", linewidth=2.0)
             else:
-                ax.hist(real_vals, bins=40, density=True, histtype="step", label="real", color="black")
+                ax.hist(
+                    real_vals, bins=40, density=True, histtype="step", label="real", color="black"
+                )
         for model_name, synth_df in synth_by_model.items():
             if col not in synth_df.columns:
                 continue
             vals = pd.to_numeric(synth_df[col], errors="coerce").dropna().to_numpy()
             if vals.size < 2:
                 continue
-            color = "#c44e52" if str(model_name).lower().startswith("fgkan_") else None
-            label = str(model_name).upper()
+            color = "#c44e52" if _model_key(model_name).startswith("fg_") else None
+            label = _model_display_name(model_name)
             if sns is not None:
                 sns.kdeplot(x=vals, ax=ax, label=label, linewidth=1.6, color=color)
             else:
@@ -2076,7 +2315,14 @@ def plot_continuous_column_compare(
         ax.set_title(col)
         ax.set_xlabel(col)
         ax.set_ylabel("density")
-        ax.text(0.02, 0.98, f"real zero={real_zero:.3f}\nreal var={real_var:.2f}", transform=ax.transAxes, va="top", fontsize=8)
+        ax.text(
+            0.02,
+            0.98,
+            f"real zero={real_zero:.3f}\nreal var={real_var:.2f}",
+            transform=ax.transAxes,
+            va="top",
+            fontsize=8,
+        )
         ax.legend(loc="best", frameon=False, fontsize=8)
     _save_close(fig, out_path)
 
@@ -2100,20 +2346,36 @@ def plot_conditional_target_compare(
     fig_cols = 1 + len(focus_columns)
     fig, axes = plt.subplots(1, fig_cols, figsize=(4.6 * fig_cols, 4.0), squeeze=False)
     ax_bar = axes.ravel()[0]
-    rows = [{"model": "real", "score": float((real_df[target_col].astype(str) == focus_label).mean())}]
+    rows = [
+        {"model": "real", "score": float((real_df[target_col].astype(str) == focus_label).mean())}
+    ]
     for model_name, synth_df in synth_by_model.items():
         if target_col not in synth_df.columns:
             continue
-        rows.append({"model": str(model_name), "score": float((synth_df[target_col].astype(str) == focus_label).mean())})
+        rows.append(
+            {
+                "model": str(model_name),
+                "score": float((synth_df[target_col].astype(str) == focus_label).mean()),
+            }
+        )
     score_df = pd.DataFrame(rows)
     score_palette = {
         "real": "#4d4d4d",
         **{
-            str(model_name): "#c44e52" if str(model_name).lower().startswith("fgkan_") else "#7f7f7f"
+            str(model_name): "#c44e52" if _model_key(model_name).startswith("fg_") else "#7f7f7f"
             for model_name in score_df["model"].tolist()
         },
     }
-    sns.barplot(data=score_df, x="model", y="score", hue="model", dodge=False, ax=ax_bar, palette=score_palette, legend=False)
+    sns.barplot(
+        data=score_df,
+        x="model",
+        y="score",
+        hue="model",
+        dodge=False,
+        ax=ax_bar,
+        palette=score_palette,
+        legend=False,
+    )
     ax_bar.set_title(f"Rate({target_col}={focus_label})")
     ax_bar.set_ylim(0, 1)
     ax_bar.tick_params(axis="x", rotation=20)
@@ -2130,8 +2392,10 @@ def plot_conditional_target_compare(
             vals = pd.to_numeric(synth_df.loc[synth_mask, col], errors="coerce").dropna().to_numpy()
             if vals.size < 2:
                 continue
-            color = "#c44e52" if str(model_name).lower().startswith("fgkan_") else None
-            sns.kdeplot(x=vals, ax=ax, label=str(model_name).upper(), linewidth=1.5, color=color)
+            color = "#c44e52" if _model_key(model_name).startswith("fg_") else None
+            sns.kdeplot(
+                x=vals, ax=ax, label=_model_display_name(model_name), linewidth=1.5, color=color
+            )
         ax.set_title(f"{col} | {target_col}={focus_label}")
         ax.legend(loc="best", frameon=False, fontsize=8)
     _save_close(fig, out_path)
@@ -2144,25 +2408,31 @@ def plot_ablation_summary(
     metrics: Optional[Sequence[str]] = None,
 ) -> None:
     """Paper figure: summarize ablation variants on a small set of metrics."""
-    models = [str(m).lower() for m in (models or ["fgkan_ctgan", "fgkan_tvae", "fgkan-TabDDPM"])]
-    metrics = [m for m in (metrics or ["sdmetrics_overall", "corr_error", "tstr_auc", "cond_sat_mean"]) if m in results_df.columns]
+    models = [_model_key(m) for m in (models or ["fg_ctgan", "fg_tvae", "fg_ddpm"])]
+    metrics = [
+        m
+        for m in (metrics or ["sdmetrics_overall", "corr_error", "tstr_auc", "cond_sat_mean"])
+        if m in results_df.columns
+    ]
     if not metrics:
         return
     df = results_df.copy()
-    df["model"] = df["model"].astype(str).str.lower()
+    df["model"] = df["model"].map(_model_key)
     df = df[df["model"].isin(models)]
     if df.empty:
         return
     for metric in metrics:
         df[metric] = pd.to_numeric(df[metric], errors="coerce")
     agg = df.groupby("model", as_index=False)[metrics].mean(numeric_only=True)
-    melted = agg.melt(id_vars="model", value_vars=metrics, var_name="metric", value_name="value").dropna()
+    melted = agg.melt(
+        id_vars="model", value_vars=metrics, var_name="metric", value_name="value"
+    ).dropna()
     if melted.empty:
         return
     fig, ax = plt.subplots(figsize=(8.8, 4.4))
     present_models = [m for m in models if m in set(melted["model"].astype(str).str.lower())]
     if len(present_models) <= 1:
-        color = "#c44e52" if present_models and present_models[0] == "fgkan_ctgan" else "#4c72b0"
+        color = "#c44e52" if present_models and present_models[0] == "fg_ctgan" else "#4c72b0"
         sns.barplot(data=melted, x="metric", y="value", color=color, ax=ax)
     else:
         sns.pointplot(
@@ -2196,12 +2466,24 @@ def plot_featurewise_zero_ratio_compare(
         if col not in real_df.columns:
             continue
         real_vals = pd.to_numeric(real_df[col], errors="coerce").fillna(0.0).to_numpy()
-        rows.append({"column": col, "model": "real", "zero_ratio": float(np.mean(np.isclose(real_vals, 0.0)))})
+        rows.append(
+            {
+                "column": col,
+                "model": "real",
+                "zero_ratio": float(np.mean(np.isclose(real_vals, 0.0))),
+            }
+        )
         for model_name, synth_df in synth_by_model.items():
             if col not in synth_df.columns:
                 continue
             vals = pd.to_numeric(synth_df[col], errors="coerce").fillna(0.0).to_numpy()
-            rows.append({"column": col, "model": str(model_name), "zero_ratio": float(np.mean(np.isclose(vals, 0.0)))})
+            rows.append(
+                {
+                    "column": col,
+                    "model": str(model_name),
+                    "zero_ratio": float(np.mean(np.isclose(vals, 0.0))),
+                }
+            )
     df = pd.DataFrame(rows)
     if df.empty:
         return
@@ -2219,9 +2501,9 @@ def plot_featurewise_zero_ratio_compare(
 # =====================================================================
 
 _BASIS_PALETTE: Dict[str, str] = {
-    "chebyshev": "#E74C3C",        # red
-    "fourier": "#3498DB",          # blue
-    "piecewise_linear": "#2ECC71", # green
+    "chebyshev": "#E74C3C",  # red
+    "fourier": "#3498DB",  # blue
+    "piecewise_linear": "#2ECC71",  # green
 }
 
 
@@ -2264,7 +2546,9 @@ def plot_bipartite_routing(
     fig, ax = plt.subplots(figsize=(8, fig_h))
     ax.set_xlim(-0.35, 1.35)
     y_lo = -0.5 * max(y_spacing_fact, y_spacing_feat)
-    y_hi = max(max(fact_y.values()), max(feat_y.values())) + 0.5 * max(y_spacing_fact, y_spacing_feat)
+    y_hi = max(max(fact_y.values()), max(feat_y.values())) + 0.5 * max(
+        y_spacing_fact, y_spacing_feat
+    )
     ax.set_ylim(y_lo, y_hi)
     ax.axis("off")
 
@@ -2280,9 +2564,12 @@ def plot_bipartite_routing(
             alpha = min_strength_alpha + (1.0 - min_strength_alpha) * (s / max_str)
             lw = 0.5 + 3.5 * (s / max_str)
             ax.plot(
-                [0, 1], [fact_y[fact], feat_y[feat]],
+                [0, 1],
+                [fact_y[fact], feat_y[feat]],
                 color=to_rgba(colour, alpha),
-                linewidth=lw, solid_capstyle="round", zorder=1,
+                linewidth=lw,
+                solid_capstyle="round",
+                zorder=1,
             )
 
     # Draw factor nodes (left)
@@ -2302,8 +2589,16 @@ def plot_bipartite_routing(
         Line2D([0], [0], color=c, lw=2.5, label=name.replace("_", " ").title())
         for name, c in _BASIS_PALETTE.items()
     ]
-    ax.legend(handles=handles, loc="upper left", fontsize=8, frameon=True,
-              fancybox=True, framealpha=0.85, title="Basis family", title_fontsize=8)
+    ax.legend(
+        handles=handles,
+        loc="upper left",
+        fontsize=8,
+        frameon=True,
+        fancybox=True,
+        framealpha=0.85,
+        title="Basis family",
+        title_fontsize=8,
+    )
 
     title = "Factor → Feature Routing"
     if dataset_name:
@@ -2315,6 +2610,7 @@ def plot_bipartite_routing(
 # =====================================================================
 # Paper Figure: Global Gating Heatmap (refined paper-ready version)
 # =====================================================================
+
 
 def plot_gate_heatmap_paper(
     gate_csv: Path,
@@ -2334,21 +2630,31 @@ def plot_gate_heatmap_paper(
     gate_vals = gate_df.values.astype(float)
     sup_vals = sup_df.values.astype(float)
 
-    fig, ax = plt.subplots(figsize=(max(4, 0.7 * gate_vals.shape[1] + 1.5),
-                                    max(3, 0.35 * gate_vals.shape[0] + 1.2)))
+    fig, ax = plt.subplots(
+        figsize=(max(4, 0.7 * gate_vals.shape[1] + 1.5), max(3, 0.35 * gate_vals.shape[0] + 1.2))
+    )
     if sns is not None:
         cmap = "YlOrRd"
-        im = sns.heatmap(
-            gate_vals, ax=ax, cmap=cmap,
+        sns.heatmap(
+            gate_vals,
+            ax=ax,
+            cmap=cmap,
             xticklabels=[c.replace("k", "$u_{") + "}$" for c in gate_df.columns],
             yticklabels=list(gate_df.index),
-            linewidths=0.3, linecolor="#f0f0f0",
+            linewidths=0.3,
+            linecolor="#f0f0f0",
             cbar_kws={"label": "Gate activation", "shrink": 0.75},
-            vmin=0, vmax=max(0.6, float(np.percentile(gate_vals, 98))),
+            vmin=0,
+            vmax=max(0.6, float(np.percentile(gate_vals, 98))),
         )
     else:
-        im = ax.imshow(gate_vals, aspect="auto", cmap="YlOrRd",
-                        vmin=0, vmax=max(0.6, float(np.percentile(gate_vals, 98))))
+        ax.imshow(
+            gate_vals,
+            aspect="auto",
+            cmap="YlOrRd",
+            vmin=0,
+            vmax=max(0.6, float(np.percentile(gate_vals, 98))),
+        )
         ax.set_xticks(range(gate_vals.shape[1]))
         ax.set_xticklabels([c.replace("k", "$u_{") + "}$" for c in gate_df.columns])
         ax.set_yticks(range(gate_vals.shape[0]))
@@ -2359,9 +2665,13 @@ def plot_gate_heatmap_paper(
         for j in range(sup_vals.shape[1]):
             if sup_vals[i, j] >= 0.5:
                 rect = mpatches.FancyBboxPatch(
-                    (j + 0.02, i + 0.02), 0.96, 0.96,
+                    (j + 0.02, i + 0.02),
+                    0.96,
+                    0.96,
                     boxstyle="round,pad=0.02",
-                    linewidth=1.6, edgecolor="black", facecolor="none",
+                    linewidth=1.6,
+                    edgecolor="black",
+                    facecolor="none",
                     zorder=5,
                 )
                 ax.add_patch(rect)
@@ -2380,6 +2690,7 @@ def plot_gate_heatmap_paper(
 # =====================================================================
 # Paper Figure: Generation Decomposition Panel (all datasets)
 # =====================================================================
+
 
 def plot_feature_generation_flow(
     dataset_dirs: Dict[str, Path],
@@ -2400,19 +2711,18 @@ def plot_feature_generation_flow(
     top_k : int
         Max factors shown per dataset (keeps the chart readable).
     """
-    _NICE_BASIS = {"chebyshev": "Cheby", "fourier": "Fourier",
-                   "piecewise_linear": "PwL"}
+    _NICE_BASIS = {"chebyshev": "Cheby", "fourier": "Fourier", "piecewise_linear": "PwL"}
 
     rows: list = []  # (ds_label, feature_name, segments)
     for ds_name, run_dir in dataset_dirs.items():
         sup_csv = run_dir / "support_thresholded.csv"
         str_csv = run_dir / "strength.csv"
-        bw_csv  = run_dir / "basis_weights_feature.csv"
+        bw_csv = run_dir / "basis_weights_feature.csv"
         if not all(p.exists() for p in (sup_csv, str_csv, bw_csv)):
             continue
         sup_df = pd.read_csv(sup_csv, index_col=0)
         str_df = pd.read_csv(str_csv, index_col=0)
-        bw_df  = pd.read_csv(bw_csv)
+        bw_df = pd.read_csv(bw_csv)
 
         # Auto-select: feature with most active factors (tie → highest strength)
         ac = sup_df.sum(axis=1)
@@ -2463,22 +2773,45 @@ def plot_feature_generation_flow(
         y = y_positions[i]
         left = 0.0
         for pct, col, basis_short, fidx in segs:
-            bar = ax.barh(y, pct, left=left, height=0.55, color=col,
-                          edgecolor="white", linewidth=0.6)
+            ax.barh(y, pct, left=left, height=0.55, color=col, edgecolor="white", linewidth=0.6)
             # Label inside bar if wide enough
             if pct >= 8:
                 lbl = f"F{fidx}\n{basis_short}"
-                ax.text(left + pct / 2, y, lbl, ha="center", va="center",
-                        fontsize=6.5, fontweight="bold", color="white")
+                ax.text(
+                    left + pct / 2,
+                    y,
+                    lbl,
+                    ha="center",
+                    va="center",
+                    fontsize=6.5,
+                    fontweight="bold",
+                    color="white",
+                )
             elif pct >= 4:
-                ax.text(left + pct / 2, y, f"F{fidx}", ha="center", va="center",
-                        fontsize=6, fontweight="bold", color="white")
+                ax.text(
+                    left + pct / 2,
+                    y,
+                    f"F{fidx}",
+                    ha="center",
+                    va="center",
+                    fontsize=6,
+                    fontweight="bold",
+                    color="white",
+                )
             left += pct
 
         # Feature name annotation on the right
         feat_short = feat_name if len(feat_name) <= 24 else feat_name[:22] + "…"
-        ax.text(left + 1.5, y, feat_short, ha="left", va="center",
-                fontsize=7.5, fontstyle="italic", color="#555555")
+        ax.text(
+            left + 1.5,
+            y,
+            feat_short,
+            ha="left",
+            va="center",
+            fontsize=7.5,
+            fontstyle="italic",
+            color="#555555",
+        )
 
     ax.set_yticks(y_positions)
     ax.set_yticklabels([r[0] for r in rows], fontsize=8.5)
@@ -2494,12 +2827,25 @@ def plot_feature_generation_flow(
         mpatches.Patch(facecolor=c, edgecolor="white", label=_NICE_BASIS.get(name, name))
         for name, c in _BASIS_PALETTE.items()
     ]
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.12),
-              fontsize=8, frameon=True, fancybox=True, framealpha=0.9,
-              title="Basis Family", title_fontsize=8.5, ncol=3)
+    ax.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.12),
+        fontsize=8,
+        frameon=True,
+        fancybox=True,
+        framealpha=0.9,
+        title="Basis Family",
+        title_fontsize=8.5,
+        ncol=3,
+    )
 
-    ax.set_title("Feature Generation Decomposition (most-connected feature per dataset)",
-                 fontsize=11, fontweight="bold", pad=10)
+    ax.set_title(
+        "Feature Generation Decomposition (most-connected feature per dataset)",
+        fontsize=11,
+        fontweight="bold",
+        pad=10,
+    )
 
     fig.tight_layout()
     _save_close(fig, out_path)

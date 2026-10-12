@@ -1,4 +1,4 @@
-"""FGKAN generator for CTGAN-aligned training.
+"""FG generator for CTGAN-aligned training.
 
 This module provides ``FGCTGANGenerator`` — a drop-in replacement for
 CTGAN's ``Generator`` that uses the Factorized Generator (FG) structured
@@ -28,15 +28,15 @@ What stays the same
 
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Dict
 
 import torch
 import torch.nn as nn
 
-from typing import List
 
 from .ctgan_core import DataTransformer, build_ctgan_feature_specs
-from .fg_core import FGKANDecoder, FactorAttention
+from .fg_core import FGDecoder, FGMLPDecoder
+from .naming import normalize_variant
 
 
 class FGCTGANGenerator(nn.Module):
@@ -60,10 +60,10 @@ class FGCTGANGenerator(nn.Module):
 
         feature_specs, cont_indices, cat_groups = build_ctgan_feature_specs(transformer)
 
-        variant = str(model_cfg.get("variant", "fgkan")).lower()
-        if variant != "fgkan":
-            raise ValueError(f"FGCTGANGenerator supports only variant='fgkan', got {variant!r}")
-        DecoderClass = FGKANDecoder
+        variant = normalize_variant(model_cfg.get("variant", "fg"))
+        if variant not in {"fg", "fgmlp"}:
+            raise ValueError(f"FGCTGANGenerator supports variant='fg' or 'fgmlp', got {variant!r}")
+        DecoderClass = FGDecoder if variant == "fg" else FGMLPDecoder
 
         # Resolve m_factors="auto" → clamp(round(0.33 * n_features), 8, 48)
         raw_m = model_cfg.get("m_factors", 16)
@@ -128,11 +128,20 @@ class FGCTGANGenerator(nn.Module):
         )
 
         # Variant-specific kwargs
-        if variant == "fgkan":
+        if variant == "fg":
             shared_kwargs["k_max"] = int(model_cfg.get("k_max", 32))
+            shared_kwargs["basis_families"] = model_cfg.get(
+                "basis_families",
+                ["chebyshev", "fourier", "piecewise_linear"],
+            )
+            shared_kwargs["fourier_max_freq"] = model_cfg.get("fourier_max_freq")
+            shared_kwargs["piecewise_num_knots"] = model_cfg.get("piecewise_num_knots")
+            shared_kwargs["rbf_bandwidth"] = model_cfg.get("rbf_bandwidth")
+            shared_kwargs["adaptive_knots"] = bool(model_cfg.get("adaptive_knots", False))
+            shared_kwargs["readout_rank"] = int(model_cfg.get("readout_rank", 4))
+            shared_kwargs["coeff_init_scale"] = float(model_cfg.get("coeff_init_scale", 0.02))
         else:
             shared_kwargs["mlp_head_hidden"] = int(model_cfg.get("mlp_head_hidden", 8))
-            shared_kwargs["k_min"] = int(model_cfg.get("k_min", 4))
 
         self.decoder = DecoderClass(**shared_kwargs)
 
@@ -216,8 +225,8 @@ class FGCTGANGenerator(nn.Module):
     def forward(self, input_: torch.Tensor) -> torch.Tensor:
         """Forward: ``input_ -> raw logits``  (same API as CTGAN Generator)."""
         if self.cond_to_u is not None:
-            emb = input_[:, :self.embedding_dim]
-            cond = input_[:, self.embedding_dim:]
+            emb = input_[:, : self.embedding_dim]
+            cond = input_[:, self.embedding_dim :]
             u_cond = self.cond_to_u(cond)
             logits, _ = self.decoder.decode_logits(emb, u_cond=u_cond)
         else:
@@ -228,8 +237,8 @@ class FGCTGANGenerator(nn.Module):
     def forward_with_aux(self, input_: torch.Tensor):
         """Forward returning both logits and aux dict (for FG regularization)."""
         if self.cond_to_u is not None:
-            emb = input_[:, :self.embedding_dim]
-            cond = input_[:, self.embedding_dim:]
+            emb = input_[:, : self.embedding_dim]
+            cond = input_[:, self.embedding_dim :]
             u_cond = self.cond_to_u(cond)
             logits, aux = self.decoder.decode_logits(emb, u_cond=u_cond)
         else:

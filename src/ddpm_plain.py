@@ -24,6 +24,7 @@ from .fg_ddpm import GaussianDiffusion, SinusoidalTimestepEmbedding, FGDDPMModel
 #  Residual MLP block                                                 #
 # ------------------------------------------------------------------ #
 
+
 class _ResidualMLPBlock(nn.Module):
     """Pre-activation residual block: LayerNorm → SiLU → Linear → SiLU → Linear."""
 
@@ -48,6 +49,7 @@ class _ResidualMLPBlock(nn.Module):
 # ------------------------------------------------------------------ #
 #  Plain TabDDPM denoiser                                             #
 # ------------------------------------------------------------------ #
+
 
 class TabDDPMDenoiser(nn.Module):
     """Plain MLP denoiser: ``cat(x_t, t_emb, cond) → ResNet blocks → eps_pred``.
@@ -132,6 +134,7 @@ class TabDDPMDenoiser(nn.Module):
 #  Config-driven builder                                              #
 # ------------------------------------------------------------------ #
 
+
 def build_plain_ddpm_from_config(
     config: Dict,
     preprocessor,
@@ -150,7 +153,7 @@ def build_plain_ddpm_from_config(
 
     denoiser = TabDDPMDenoiser(
         d_in=d_in,
-        d_out=d_in,          # eps has same dim as encoded x
+        d_out=d_in,  # eps has same dim as encoded x
         cond_dim=cond_dim,
         t_dim=t_dim,
         hidden_dim=int(plain_cfg.get("hidden_dim", 256)),
@@ -163,7 +166,10 @@ def build_plain_ddpm_from_config(
     beta_end = float(ddpm_cfg.get("beta_end", 0.02))
     schedule = str(ddpm_cfg.get("schedule", "cosine"))
     diffusion = GaussianDiffusion(
-        T=T, beta_start=beta_start, beta_end=beta_end, schedule=schedule,
+        T=T,
+        beta_start=beta_start,
+        beta_end=beta_end,
+        schedule=schedule,
     )
     diffusion.to(device)
 

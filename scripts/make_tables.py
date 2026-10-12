@@ -1,12 +1,7 @@
-"""Paper-facing table generation.
+"""Export benchmark, dataset, and optional support-recovery tables.
 
-This module exports only paper-usable tables:
-
-  Table 1 -> paper_main_results.{csv,md,tex}
-  Table A1 -> paper_dataset_summary.{csv,md,tex}
-  Table A2 -> paper_support_recovery.{csv,md,tex}   (only if benchmark exists)
-
-Ablation tables are generated directly by ``ablation_experiment.py``.
+Tables validate successful replicate coverage before summarizing uncertainty.
+Exploratory output requires an explicit incomplete-seed override.
 """
 
 from __future__ import annotations
@@ -15,7 +10,7 @@ import argparse
 import math
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
@@ -25,46 +20,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-FGKAN_TABDDPM = "fgkan-TabDDPM"
+from src.naming import display_model_name, normalize_model_name
 
 
 def _model_key(name: str) -> str:
-    key = str(name).strip()
-    lowered = key.lower()
-    legacy_key = "fgkan" + "_ddpm"
-    if lowered in {"fgkan-tabddpm", "fgkantabddpm", legacy_key}:
-        return FGKAN_TABDDPM
-    return lowered
-
-
-LEGACY_TABLE_FILES = [
-    "paper_ablation_results.csv",
-    "paper_ablation_results.md",
-    "paper_ablation_results.tex",
-    "paper_efficiency_results.csv",
-    "paper_efficiency_results.md",
-    "paper_efficiency_results.tex",
-    "paper_per_feature.csv",
-    "paper_per_feature.md",
-    "paper_per_feature.tex",
-    "results_summary_stats.csv",
-    "results_summary_meanstd.csv",
-    "results_summary.md",
-    "results_summary.tex",
-    "synthetic_benchmark_results.csv",
-    "synthetic_benchmark_results.md",
-    "synthetic_benchmark_results.tex",
-]
-
-
-MODEL_DISPLAY = {
-    "ctgan": "CTGAN",
-    "fgkan_ctgan": "FGKAN-CTGAN",
-    "tvae": "TVAE",
-    "fgkan_tvae": "FGKAN-TVAE",
-    "tabddpm": "TabDDPM",
-    FGKAN_TABDDPM: "FGKAN-TabDDPM",
-}
+    return normalize_model_name(name)
 
 
 MAIN_TABLE_SPECS: List[Dict] = [
@@ -92,8 +52,8 @@ MAIN_TABLE_SPECS: List[Dict] = [
     },
     {
         "group_key": "all",
-        "group_label_md": "Interp",
-        "group_label_latex": "Interpretability",
+        "group_label_md": "Inspect.",
+        "group_label_latex": "Inspectability",
         "metrics": [
             ("support_hard_sparsity", "Sparsity", "Sparsity", "max"),
             ("support_nnz_per_feature", "NNZ/Feat", "NNZ/Feat", "min"),
@@ -113,10 +73,29 @@ SUPPORT_RECOVERY_SPECS: List[Tuple[str, str, str]] = [
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--results_path", type=str, required=True, help="Path to outputs/results.csv")
-    parser.add_argument("--out_dir", type=str, default=None, help="Output directory for paper tables.")
-    parser.add_argument("--metrics", type=str, nargs="*", default=None, help="Unused legacy option.")
-    parser.add_argument("--decimals", type=int, default=4, help="Decimal places for mean/std formatting.")
+    parser.add_argument(
+        "--results_path", type=str, required=True, help="Path to outputs/results.csv"
+    )
+    parser.add_argument(
+        "--out_dir", type=str, default=None, help="Output directory for paper tables."
+    )
+    parser.add_argument(
+        "--metrics", type=str, nargs="*", default=None, help="Unused legacy option."
+    )
+    parser.add_argument(
+        "--decimals", type=int, default=4, help="Decimal places for mean/std formatting."
+    )
+    parser.add_argument(
+        "--min_seeds",
+        type=int,
+        default=3,
+        help="Minimum distinct successful seeds required per dataset/model group.",
+    )
+    parser.add_argument(
+        "--allow_incomplete_seeds",
+        action="store_true",
+        help="Permit exploratory tables with fewer replicates (not paper-ready).",
+    )
     return parser.parse_args()
 
 
@@ -181,7 +160,7 @@ def _ordered_models(df: pd.DataFrame) -> List[str]:
 
 
 def _display_model_name(name: str) -> str:
-    return MODEL_DISPLAY.get(_model_key(name), str(name))
+    return display_model_name(name)
 
 
 def _safe_mean_std(series: pd.Series) -> Tuple[float, float]:
@@ -191,7 +170,9 @@ def _safe_mean_std(series: pd.Series) -> Tuple[float, float]:
     return float(vals.mean()), float(vals.std(ddof=0))
 
 
-def _rank_lookup(summary: pd.DataFrame, metric_dirs: Dict[str, str], value_suffix: str = "_mean") -> Dict[Tuple[str, str], str]:
+def _rank_lookup(
+    summary: pd.DataFrame, metric_dirs: Dict[str, str], value_suffix: str = "_mean"
+) -> Dict[Tuple[str, str], str]:
     lookup: Dict[Tuple[str, str], str] = {}
     for metric, direction in metric_dirs.items():
         value_col = f"{metric}{value_suffix}"
@@ -232,24 +213,6 @@ def _style_text(text: str, style: str, tag: str) -> str:
     return text
 
 
-def _dataset_model_means(df: pd.DataFrame, metric_cols: Sequence[str]) -> pd.DataFrame:
-    cols = ["dataset", "model"] + [c for c in metric_cols if c in df.columns]
-    working = df[cols].copy()
-    working["model"] = working["model"].map(_model_key)
-    for col in cols[2:]:
-        working[col] = pd.to_numeric(working[col], errors="coerce")
-    return working.groupby(["dataset", "model"], as_index=False)[cols[2:]].mean()
-
-
-def _dataset_model_seed_stds(df: pd.DataFrame, metric_cols: Sequence[str]) -> pd.DataFrame:
-    cols = ["dataset", "model"] + [c for c in metric_cols if c in df.columns]
-    working = df[cols].copy()
-    working["model"] = working["model"].map(_model_key)
-    for col in cols[2:]:
-        working[col] = pd.to_numeric(working[col], errors="coerce")
-    return working.groupby(["dataset", "model"], as_index=False)[cols[2:]].std(ddof=0)
-
-
 def _build_main_summary(df: pd.DataFrame, decimals: int) -> Tuple[pd.DataFrame, pd.DataFrame, str]:
     metric_defs: List[Tuple[str, str, str, str, str]] = []
     for spec in MAIN_TABLE_SPECS:
@@ -258,30 +221,37 @@ def _build_main_summary(df: pd.DataFrame, decimals: int) -> Tuple[pd.DataFrame, 
 
     metric_cols = [metric for _, metric, _, _, _ in metric_defs if metric in df.columns]
     task_by_dataset = _task_map()
-    per_dataset_means = _dataset_model_means(df, metric_cols)
-    per_dataset_stds = _dataset_model_seed_stds(df, metric_cols)
-    per_dataset_means["task_type"] = per_dataset_means["dataset"].map(task_by_dataset)
-    per_dataset_stds["task_type"] = per_dataset_stds["dataset"].map(task_by_dataset)
+    cols = ["dataset", "model", "seed"] + metric_cols
+    working = df[cols].copy()
+    working["model"] = working["model"].map(_model_key)
+    working["task_type"] = working["dataset"].map(task_by_dataset)
+    for metric in metric_cols:
+        working[metric] = pd.to_numeric(working[metric], errors="coerce")
 
     records: List[Dict] = []
-    for model in _ordered_models(per_dataset_means):
+    for model in _ordered_models(working):
         row: Dict[str, object] = {"model": model, "Model": _display_model_name(model)}
-        model_mean_df = per_dataset_means[per_dataset_means["model"].map(_model_key) == model].copy()
-        model_std_df = per_dataset_stds[per_dataset_stds["model"].map(_model_key) == model].copy()
-        if model_mean_df.empty:
+        model_df = working[working["model"].map(_model_key) == model].copy()
+        if model_df.empty:
             continue
         for group_key, metric, _, _, _ in metric_defs:
             if group_key == "cls":
-                mean_subset = model_mean_df[model_mean_df["task_type"].isin({"binary", "multi", "classification"})]
-                std_subset = model_std_df[model_std_df["task_type"].isin({"binary", "multi", "classification"})]
+                subset = model_df[model_df["task_type"].isin({"binary", "multi", "classification"})]
             elif group_key == "reg":
-                mean_subset = model_mean_df[model_mean_df["task_type"] == "regression"]
-                std_subset = model_std_df[model_std_df["task_type"] == "regression"]
+                subset = model_df[model_df["task_type"] == "regression"]
             else:
-                mean_subset = model_mean_df
-                std_subset = model_std_df
-            mean_val = float(pd.to_numeric(mean_subset[metric], errors="coerce").mean()) if metric in mean_subset.columns else math.nan
-            std_val = float(pd.to_numeric(std_subset[metric], errors="coerce").mean()) if metric in std_subset.columns else math.nan
+                subset = model_df
+            if metric not in subset.columns:
+                mean_val = math.nan
+                std_val = math.nan
+            else:
+                # Each seed first receives one macro-average across datasets.
+                # The displayed uncertainty is then the actual variation
+                # across those seed-level aggregates, rather than an average
+                # of unrelated per-dataset standard deviations.
+                seed_values = subset.groupby("seed", dropna=True)[metric].mean().dropna()
+                mean_val = float(seed_values.mean()) if not seed_values.empty else math.nan
+                std_val = float(seed_values.std(ddof=0)) if not seed_values.empty else math.nan
             row[f"{metric}_mean"] = mean_val
             row[f"{metric}_std"] = std_val
         records.append(row)
@@ -296,15 +266,21 @@ def _build_main_summary(df: pd.DataFrame, decimals: int) -> Tuple[pd.DataFrame, 
         col_name = f"{group_labels_md[group_key]} {short_md}"
         values = []
         for _, row in summary.iterrows():
-            text = _format_mean_std(float(row[f"{metric}_mean"]), float(row[f"{metric}_std"]), decimals, style="text")
-            values.append(_style_text(text, "markdown", rank_lookup.get((str(row["model"]), metric), "")))
+            text = _format_mean_std(
+                float(row[f"{metric}_mean"]), float(row[f"{metric}_std"]), decimals, style="text"
+            )
+            values.append(
+                _style_text(text, "markdown", rank_lookup.get((str(row["model"]), metric), ""))
+            )
         display[col_name] = values
 
     latex = _main_table_latex(summary, rank_lookup, decimals)
     return summary, display, latex
 
 
-def _main_table_latex(summary: pd.DataFrame, rank_lookup: Dict[Tuple[str, str], str], decimals: int) -> str:
+def _main_table_latex(
+    summary: pd.DataFrame, rank_lookup: Dict[Tuple[str, str], str], decimals: int
+) -> str:
     alignment = "l" + "c" * sum(len(spec["metrics"]) for spec in MAIN_TABLE_SPECS)
     lines = [
         "\\begin{table*}[t]",
@@ -317,7 +293,9 @@ def _main_table_latex(summary: pd.DataFrame, rank_lookup: Dict[Tuple[str, str], 
 
     header_top = ["Model"]
     for spec in MAIN_TABLE_SPECS:
-        header_top.append(f"\\multicolumn{{{len(spec['metrics'])}}}{{c}}{{{spec['group_label_latex']}}}")
+        header_top.append(
+            f"\\multicolumn{{{len(spec['metrics'])}}}{{c}}{{{spec['group_label_latex']}}}"
+        )
     lines.append(" & ".join(header_top) + " \\\\")
 
     header_bottom = [""]
@@ -331,8 +309,15 @@ def _main_table_latex(summary: pd.DataFrame, rank_lookup: Dict[Tuple[str, str], 
         cells = [str(row["Model"])]
         for spec in MAIN_TABLE_SPECS:
             for metric, _, _, _ in spec["metrics"]:
-                text = _format_mean_std(float(row[f"{metric}_mean"]), float(row[f"{metric}_std"]), decimals, style="latex")
-                cells.append(_style_text(text, "latex", rank_lookup.get((str(row["model"]), metric), "")))
+                text = _format_mean_std(
+                    float(row[f"{metric}_mean"]),
+                    float(row[f"{metric}_std"]),
+                    decimals,
+                    style="latex",
+                )
+                cells.append(
+                    _style_text(text, "latex", rank_lookup.get((str(row["model"]), metric), ""))
+                )
         lines.append(" & ".join(cells) + " \\\\")
 
     lines.extend(
@@ -340,10 +325,12 @@ def _main_table_latex(summary: pd.DataFrame, rank_lookup: Dict[Tuple[str, str], 
             "\\bottomrule",
             "\\end{tabular}",
             (
-                "\\caption{Main benchmark averaged over datasets after first averaging over seeds within each dataset. "
+                "\\caption{Main benchmark macro-averaged across datasets within each seed; "
+                "values are mean $\\pm$ standard deviation across seed-level macro-averages. "
                 "Classification columns report TSTR AUC/F1/Accuracy and categorical marginal JS. "
                 "Regression columns report TSTR $R^2$/RMSE/MAE and continuous marginal KS. "
-                "Interpretability columns summarize sparse support structure for FG-style heads; plain baselines are not applicable.}"
+                "Inspectability columns summarize sparse support compactness for FG-style heads; "
+                "they do not by themselves establish semantic correctness, and plain baselines are not applicable.}"
             ),
             "\\label{tab:main-results}",
             "\\end{table*}",
@@ -353,7 +340,9 @@ def _main_table_latex(summary: pd.DataFrame, rank_lookup: Dict[Tuple[str, str], 
     return "\n".join(lines)
 
 
-def _write_main_bundle(summary: pd.DataFrame, display: pd.DataFrame, latex: str, out_dir: Path, decimals: int) -> None:
+def _write_main_bundle(
+    summary: pd.DataFrame, display: pd.DataFrame, latex: str, out_dir: Path, decimals: int
+) -> None:
     plain = pd.DataFrame({"Model": summary["Model"]})
     for spec in MAIN_TABLE_SPECS:
         for metric, short_md, _, _ in spec["metrics"]:
@@ -377,6 +366,7 @@ def _write_main_bundle(summary: pd.DataFrame, display: pd.DataFrame, latex: str,
 # ---------------------------------------------------------------------------
 # Per-dataset full results table
 # ---------------------------------------------------------------------------
+
 
 def _rank_lookup_per_dataset(
     per_dm: pd.DataFrame,
@@ -434,7 +424,9 @@ def _per_dataset_table_latex(
 
     header_top = ["Dataset", "Model"]
     for spec in MAIN_TABLE_SPECS:
-        header_top.append(f"\\multicolumn{{{len(spec['metrics'])}}}{{c}}{{{spec['group_label_latex']}}}")
+        header_top.append(
+            f"\\multicolumn{{{len(spec['metrics'])}}}{{c}}{{{spec['group_label_latex']}}}"
+        )
     lines.append(" & ".join(header_top) + " \\\\")
 
     header_bottom = ["", ""]
@@ -464,26 +456,31 @@ def _per_dataset_table_latex(
                     cells.append("-")
                     continue
                 text = _format_mean_std(
-                    float(row[f"{metric}_mean"]), float(row[f"{metric}_std"]), decimals, style="latex"
+                    float(row[f"{metric}_mean"]),
+                    float(row[f"{metric}_std"]),
+                    decimals,
+                    style="latex",
                 )
                 tag = rank_lookup.get((str(row["dataset"]), str(row["model"]), metric), "")
                 cells.append(_style_text(text, "latex", tag))
             lines.append(" & ".join(cells) + " \\\\")
 
-    lines.extend([
-        "\\bottomrule",
-        "\\end{tabular}",
-        (
-            "\\caption{Per-dataset results (mean $\\pm$ std across seeds). "
-            "Bold = best model per dataset per metric; underline = second best. "
-            "Classification columns report TSTR AUC/F1/Acc and CatJS; "
-            "regression columns report TSTR $R^2$/RMSE/MAE and ContKS; "
-            "interpretability columns summarize sparse support for FG-style heads.}"
-        ),
-        "\\label{tab:per-dataset-results}",
-        "\\end{table*}",
-        "",
-    ])
+    lines.extend(
+        [
+            "\\bottomrule",
+            "\\end{tabular}",
+            (
+                "\\caption{Per-dataset results (mean $\\pm$ std across seeds). "
+                "Bold = best model per dataset per metric; underline = second best. "
+                "Classification columns report TSTR AUC/F1/Acc and CatJS; "
+                "regression columns report TSTR $R^2$/RMSE/MAE and ContKS; "
+                "interpretability columns summarize sparse support for FG-style heads.}"
+            ),
+            "\\label{tab:per-dataset-results}",
+            "\\end{table*}",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -531,9 +528,8 @@ def _build_per_dataset_table(
     for dataset in ordered_datasets:
         task = task_by_dataset.get(dataset, "")
         for model in ordered_models:
-            mask = (
-                (per_dm["dataset"].astype(str) == dataset)
-                & (per_dm["model"].map(_model_key) == model)
+            mask = (per_dm["dataset"].astype(str) == dataset) & (
+                per_dm["model"].map(_model_key) == model
             )
             rows = per_dm[mask]
             if rows.empty:
@@ -557,7 +553,11 @@ def _build_per_dataset_table(
                 else:
                     rec[f"{metric}_mean"] = float(row[metric])
                     std_col = f"{metric}__std"
-                    rec[f"{metric}_std"] = float(row[std_col]) if std_col in row.index and not pd.isna(row[std_col]) else math.nan
+                    rec[f"{metric}_std"] = (
+                        float(row[std_col])
+                        if std_col in row.index and not pd.isna(row[std_col])
+                        else math.nan
+                    )
             records.append(rec)
 
     summary = pd.DataFrame(records)
@@ -568,7 +568,12 @@ def _build_per_dataset_table(
         for metric, short_md, _, _ in spec["metrics"]:
             col_name = f"{spec['group_label_md']} {short_md}"
             plain[col_name] = [
-                _format_mean_std(float(row[f"{metric}_mean"]), float(row[f"{metric}_std"]), decimals, style="text")
+                _format_mean_std(
+                    float(row[f"{metric}_mean"]),
+                    float(row[f"{metric}_std"]),
+                    decimals,
+                    style="text",
+                )
                 for _, row in summary.iterrows()
             ]
 
@@ -586,7 +591,9 @@ def _build_per_dataset_table(
             values.append(_style_text(text, "markdown", tag))
         display[col_name] = values
 
-    latex = _per_dataset_table_latex(summary, rank_lookup, metric_defs, task_by_dataset, ordered_datasets, decimals)
+    latex = _per_dataset_table_latex(
+        summary, rank_lookup, metric_defs, task_by_dataset, ordered_datasets, decimals
+    )
     return plain, display, latex
 
 
@@ -620,7 +627,10 @@ def _read_header_feature_count(csv_path: Optional[Path]) -> float:
 def _build_dataset_summary(df: pd.DataFrame) -> pd.DataFrame:
     task_by_dataset = _task_map()
     rows: List[Dict[str, object]] = []
-    for dataset in sorted(df["dataset"].dropna().astype(str).unique(), key=lambda x: (task_by_dataset.get(x) == "regression", x)):
+    for dataset in sorted(
+        df["dataset"].dropna().astype(str).unique(),
+        key=lambda x: (task_by_dataset.get(x) == "regression", x),
+    ):
         subset = df[df["dataset"].astype(str) == dataset]
         train_rows = pd.to_numeric(subset.get("real_train_rows"), errors="coerce").dropna()
         test_rows = pd.to_numeric(subset.get("real_test_rows"), errors="coerce").dropna()
@@ -637,7 +647,9 @@ def _build_dataset_summary(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _write_simple_bundle(df: pd.DataFrame, base_name: str, latex: Optional[str], out_dir: Path) -> None:
+def _write_simple_bundle(
+    df: pd.DataFrame, base_name: str, latex: Optional[str], out_dir: Path
+) -> None:
     df.to_csv(out_dir / f"{base_name}.csv", index=False)
     with (out_dir / f"{base_name}.md").open("w", encoding="utf-8") as handle:
         try:
@@ -700,13 +712,19 @@ def _build_support_recovery(path: Path, decimals: int) -> Tuple[pd.DataFrame, pd
         failed = pd.to_numeric(df["failed"], errors="coerce").fillna(0.0)
         df = df[failed <= 0.0].copy()
 
-    available = [(metric, label, direction) for metric, label, direction in SUPPORT_RECOVERY_SPECS if metric in df.columns]
+    available = [
+        (metric, label, direction)
+        for metric, label, direction in SUPPORT_RECOVERY_SPECS
+        if metric in df.columns
+    ]
     if not available:
         raise ValueError(f"No support recovery metrics found in {path}")
 
     numeric_cols = [metric for metric, _, _ in available]
     grouped = df.groupby("model", as_index=False)[numeric_cols].agg(["mean", "std"])
-    grouped.columns = ["model"] + [f"{metric}_{stat}" for metric, stat in grouped.columns.to_flat_index()[1:]]
+    grouped.columns = ["model"] + [
+        f"{metric}_{stat}" for metric, stat in grouped.columns.to_flat_index()[1:]
+    ]
     grouped["Model"] = grouped["model"].map(_display_model_name)
     model_order = {m: i for i, m in enumerate(_ordered_models(grouped[["model"]].copy()))}
     grouped["order"] = grouped["model"].map(_model_key).map(model_order)
@@ -719,8 +737,12 @@ def _build_support_recovery(path: Path, decimals: int) -> Tuple[pd.DataFrame, pd
     for metric, label, _ in available:
         values = []
         for _, row in grouped.iterrows():
-            text = _format_mean_std(float(row[f"{metric}_mean"]), float(row[f"{metric}_std"]), decimals, style="text")
-            values.append(_style_text(text, "markdown", rank_lookup.get((str(row["model"]), metric), "")))
+            text = _format_mean_std(
+                float(row[f"{metric}_mean"]), float(row[f"{metric}_std"]), decimals, style="text"
+            )
+            values.append(
+                _style_text(text, "markdown", rank_lookup.get((str(row["model"]), metric), ""))
+            )
         display[label] = values
 
     lines = [
@@ -735,8 +757,12 @@ def _build_support_recovery(path: Path, decimals: int) -> Tuple[pd.DataFrame, pd
     for _, row in grouped.iterrows():
         cells = [str(row["Model"])]
         for metric, _, _ in available:
-            text = _format_mean_std(float(row[f"{metric}_mean"]), float(row[f"{metric}_std"]), decimals, style="latex")
-            cells.append(_style_text(text, "latex", rank_lookup.get((str(row["model"]), metric), "")))
+            text = _format_mean_std(
+                float(row[f"{metric}_mean"]), float(row[f"{metric}_std"]), decimals, style="latex"
+            )
+            cells.append(
+                _style_text(text, "latex", rank_lookup.get((str(row["model"]), metric), ""))
+            )
         lines.append(" & ".join(cells) + " \\\\")
     lines.extend(
         [
@@ -752,7 +778,9 @@ def _build_support_recovery(path: Path, decimals: int) -> Tuple[pd.DataFrame, pd
     return grouped, display, "\n".join(lines)
 
 
-def _write_support_bundle(summary: pd.DataFrame, display: pd.DataFrame, latex: str, out_dir: Path, decimals: int) -> None:
+def _write_support_bundle(
+    summary: pd.DataFrame, display: pd.DataFrame, latex: str, out_dir: Path, decimals: int
+) -> None:
     plain = pd.DataFrame({"Model": summary["Model"]})
     for metric, label, _ in SUPPORT_RECOVERY_SPECS:
         mean_col = f"{metric}_mean"
@@ -772,11 +800,66 @@ def _write_support_bundle(summary: pd.DataFrame, display: pd.DataFrame, latex: s
         handle.write("\n")
 
 
-def _cleanup_legacy_tables(out_dir: Path) -> None:
-    for name in LEGACY_TABLE_FILES:
-        path = out_dir / name
-        if path.exists():
-            path.unlink()
+def _validate_seed_coverage(df: pd.DataFrame, min_seeds: int) -> None:
+    """Reject paper tables whose uncertainty is not backed by replicates."""
+    required = {"dataset", "model", "seed"}
+    missing = sorted(required.difference(df.columns))
+    if missing:
+        raise ValueError(
+            "Cannot validate replicate coverage; missing columns: " + ", ".join(missing)
+        )
+    working = df.copy()
+    if "failed" in working.columns:
+        failed = pd.to_numeric(working["failed"], errors="coerce").fillna(0.0)
+        working = working[failed <= 0.0].copy()
+    working["model"] = working["model"].map(_model_key)
+    coverage = (
+        working.groupby(["dataset", "model"], dropna=False)["seed"]
+        .nunique(dropna=True)
+        .sort_index()
+    )
+    insufficient = coverage[coverage < max(1, int(min_seeds))]
+    if not insufficient.empty:
+        examples = [
+            f"{dataset}/{model}={int(count)}"
+            for (dataset, model), count in insufficient.iloc[:12].items()
+        ]
+        suffix = "" if len(insufficient) <= 12 else f" (+{len(insufficient) - 12} more)"
+        raise ValueError(
+            f"Paper tables require at least {max(1, int(min_seeds))} successful "
+            "seeds per dataset/model; insufficient groups: "
+            + ", ".join(examples)
+            + suffix
+            + ". Use --allow_incomplete_seeds only for clearly labelled exploratory output."
+        )
+
+    seed_sets = working.groupby(["dataset", "model"], dropna=False)["seed"].apply(
+        lambda values: tuple(sorted({str(value) for value in values.dropna()}))
+    )
+    for model in sorted({index[1] for index in seed_sets.index}):
+        model_sets = seed_sets.xs(model, level="model")
+        if model_sets.nunique() > 1:
+            detail = ", ".join(
+                f"{dataset}={list(seeds)}" for dataset, seeds in model_sets.iloc[:8].items()
+            )
+            raise ValueError(
+                f"Model {model!r} does not use the same seed set across datasets: "
+                f"{detail}. Seed-level macro uncertainty would otherwise mix "
+                "non-matched replicates."
+            )
+    if "config_family_hash" in working.columns:
+        family_counts = working.groupby(["dataset", "model"])["config_family_hash"].nunique(
+            dropna=True
+        )
+        mixed = family_counts[family_counts != 1]
+        if not mixed.empty:
+            examples = ", ".join(
+                f"{dataset}/{model}={int(count)} protocol hashes"
+                for (dataset, model), count in mixed.iloc[:12].items()
+            )
+            raise ValueError(
+                "A dataset/model group mixes different resolved protocols: " + examples
+            )
 
 
 def generate_tables(
@@ -784,17 +867,19 @@ def generate_tables(
     out_dir: Path,
     metrics: Optional[List[str]] = None,
     decimals: int = 4,
+    min_seeds: int = 3,
+    allow_incomplete_seeds: bool = False,
 ) -> List[str]:
     del metrics  # kept for CLI backward compatibility
     if not results_path.exists():
         raise FileNotFoundError(f"results.csv not found: {results_path}")
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    _cleanup_legacy_tables(out_dir)
-
     df = pd.read_csv(results_path)
     if "dataset" not in df.columns or "model" not in df.columns:
         raise ValueError("results.csv must contain 'dataset' and 'model' columns.")
+    if not allow_incomplete_seeds:
+        _validate_seed_coverage(df, min_seeds=min_seeds)
 
     generated: List[str] = []
 
@@ -807,20 +892,22 @@ def generate_tables(
     generated.append("paper_full_results")
 
     dataset_summary = _build_dataset_summary(df)
-    _write_simple_bundle(dataset_summary, "paper_dataset_summary", _dataset_summary_latex(dataset_summary), out_dir)
+    _write_simple_bundle(
+        dataset_summary, "paper_dataset_summary", _dataset_summary_latex(dataset_summary), out_dir
+    )
     generated.append("paper_dataset_summary")
 
     support_path = _support_benchmark_path(out_dir)
     if support_path is not None:
-        support_summary, support_display, support_latex = _build_support_recovery(support_path, decimals)
+        support_summary, support_display, support_latex = _build_support_recovery(
+            support_path, decimals
+        )
         _write_support_bundle(support_summary, support_display, support_latex, out_dir, decimals)
         generated.append("paper_support_recovery")
     else:
-        for suffix in ("csv", "md", "tex"):
-            stale = out_dir / f"paper_support_recovery.{suffix}"
-            if stale.exists():
-                stale.unlink()
-        print("[skip] paper_support_recovery not written: outputs/synthetic_support/benchmark_results.csv missing")
+        print(
+            "[skip] paper_support_recovery not written: no support benchmark found; existing exports are preserved"
+        )
 
     return generated
 
@@ -834,6 +921,8 @@ def main():
         out_dir=out_dir,
         metrics=args.metrics,
         decimals=int(args.decimals),
+        min_seeds=int(args.min_seeds),
+        allow_incomplete_seeds=bool(args.allow_incomplete_seeds),
     )
     print(f"[done] wrote {', '.join(generated)} to {out_dir}")
 

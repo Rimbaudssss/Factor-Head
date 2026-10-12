@@ -1,0 +1,33 @@
+# Python and local environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv*/
+venv/
+build/
+dist/
+
+# Tool state
+.pytest_cache/
+.pytest_tmp*/
+.ruff_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local datasets and generated artifacts
+Data/*
+!Data/README.md
+outputs/
+outputs_*/
+*.pt
+*.pth
+*.ckpt
+*.log
+
+# Credentials
+.env
+.env.*

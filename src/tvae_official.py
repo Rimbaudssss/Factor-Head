@@ -16,14 +16,11 @@ PlainVAEDecoder, or our TabularPreprocessor.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, TensorDataset
 
 from ctgan.data_transformer import DataTransformer
 
@@ -31,6 +28,7 @@ from ctgan.data_transformer import DataTransformer
 # ------------------------------------------------------------------ #
 #  Encoder / Decoder (matching official TVAE line-for-line)           #
 # ------------------------------------------------------------------ #
+
 
 class TVAEEncoder(nn.Module):
     """Official TVAE encoder: Linear→ReLU layers → (mu, logvar)."""
@@ -76,6 +74,7 @@ class TVAEDecoder(nn.Module):
 #  Official TVAE loss function                                        #
 # ------------------------------------------------------------------ #
 
+
 def tvae_loss_function(
     recon_x: torch.Tensor,
     x: torch.Tensor,
@@ -97,7 +96,7 @@ def tvae_loss_function(
                 ed = st + span_info.dim
                 std = sigmas[st]
                 eq = x[:, st] - torch.tanh(recon_x[:, st])
-                loss.append((eq ** 2 / 2 / (std ** 2)).sum())
+                loss.append((eq**2 / 2 / (std**2)).sum())
                 loss.append(torch.log(std) * x.size(0))
                 st = ed
             else:
@@ -111,13 +110,14 @@ def tvae_loss_function(
                 )
                 st = ed
     assert st == recon_x.size(1)
-    kld = -0.5 * torch.sum(1 + logvar - mu ** 2 - logvar.exp())
+    kld = -0.5 * torch.sum(1 + logvar - mu**2 - logvar.exp())
     return sum(loss) * factor / x.size(0), kld / x.size(0)
 
 
 # ------------------------------------------------------------------ #
 #  Unified model wrapper                                              #
 # ------------------------------------------------------------------ #
+
 
 class OfficialTVAE(nn.Module):
     """Wraps encoder + decoder for our step-based training loop.
@@ -149,8 +149,13 @@ class OfficialTVAE(nn.Module):
         z = eps * std + mu
         recon, sigmas = self.decoder(z)
         recon_loss, kl_loss = tvae_loss_function(
-            recon, x, sigmas, mu, logvar,
-            self.output_info_list, self.loss_factor,
+            recon,
+            x,
+            sigmas,
+            mu,
+            logvar,
+            self.output_info_list,
+            self.loss_factor,
         )
         return {
             "loss": recon_loss + kl_loss,
@@ -175,6 +180,7 @@ class OfficialTVAE(nn.Module):
 # ------------------------------------------------------------------ #
 #  Builder                                                            #
 # ------------------------------------------------------------------ #
+
 
 def build_official_tvae(
     transformer: DataTransformer,

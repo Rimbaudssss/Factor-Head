@@ -1,1 +1,1 @@
-"""Baseline wrappers for FGKAN-Tab experiments."""
+"""Baseline wrappers for FG-Tab experiments."""

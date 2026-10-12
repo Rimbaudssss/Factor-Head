@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, Iterable, Sequence
+from typing import Dict, Sequence
 
 import math
 
@@ -9,7 +9,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+# The three-family tuple is the paper's default heterogeneous KAN bank.
+# Additional families are opt-in controls for response-parameterisation
+# sensitivity experiments and therefore must not silently change the default.
 BASIS_FAMILY_NAMES = ("chebyshev", "fourier", "piecewise_linear")
+SUPPORTED_BASIS_FAMILY_NAMES = BASIS_FAMILY_NAMES + ("rbf",)
 
 
 def _validate_k_max(k_max: int) -> int:
@@ -109,6 +113,30 @@ def compute_piecewise_linear_basis(
     return torch.cat([basis, pad], dim=-1)
 
 
+def compute_rbf_basis(
+    x: torch.Tensor,
+    k_max: int,
+    bandwidth: float | None = None,
+) -> torch.Tensor:
+    """Compute a fixed Gaussian radial-basis bank on ``[-1, 1]``.
+
+    The centres are evenly spaced.  By default, the bandwidth equals the
+    centre spacing, which gives a dataset-agnostic RBF control with the same
+    number of atoms as the other response families.
+    """
+    k_max = _validate_k_max(k_max)
+    x = _clamp_unit_interval(x)
+    if k_max == 1:
+        return torch.ones_like(x).unsqueeze(-1)
+
+    centres = torch.linspace(-1.0, 1.0, steps=k_max, device=x.device, dtype=x.dtype)
+    if bandwidth is None:
+        bandwidth = 2.0 / float(k_max - 1)
+    bandwidth = max(float(bandwidth), 1e-6)
+    z = (x.unsqueeze(-1) - centres) / bandwidth
+    return torch.exp(-0.5 * z.square())
+
+
 def compute_basis_family(
     x: torch.Tensor,
     family_name: str,
@@ -116,6 +144,7 @@ def compute_basis_family(
     *,
     fourier_max_freq: float | None = None,
     piecewise_num_knots: int | None = None,
+    rbf_bandwidth: float | None = None,
 ) -> torch.Tensor:
     family = str(family_name).lower().strip()
     if family == "chebyshev":
@@ -124,6 +153,8 @@ def compute_basis_family(
         return compute_fourier_basis(x, k_max=k_max, max_freq=fourier_max_freq)
     if family in {"piecewise_linear", "piecewise-linear", "spline", "plinear"}:
         return compute_piecewise_linear_basis(x, k_max=k_max, num_knots=piecewise_num_knots)
+    if family in {"rbf", "gaussian_rbf", "gaussian-rbf"}:
+        return compute_rbf_basis(x, k_max=k_max, bandwidth=rbf_bandwidth)
     raise ValueError(f"Unsupported basis family: {family_name}")
 
 
@@ -157,6 +188,16 @@ class PiecewiseLinearBasis(nn.Module):
         return compute_piecewise_linear_basis(x, self.k_max, num_knots=self.num_knots)
 
 
+class RBFBasis(nn.Module):
+    def __init__(self, k_max: int, bandwidth: float | None = None):
+        super().__init__()
+        self.k_max = _validate_k_max(k_max)
+        self.bandwidth = bandwidth
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return compute_rbf_basis(x, self.k_max, bandwidth=self.bandwidth)
+
+
 class AdaptivePiecewiseLinearBasis(nn.Module):
     """Piecewise-linear hat basis with *learnable* knot positions.
 
@@ -178,10 +219,12 @@ class AdaptivePiecewiseLinearBasis(nn.Module):
     def _sorted_knots(self) -> torch.Tensor:
         """Return sorted knot positions in [-1, 1]."""
         gaps = 2.0 * F.softmax(self._gap_logits, dim=0)  # n-1 values, sum = 2
-        return torch.cat([
-            torch.tensor([-1.0], device=gaps.device, dtype=gaps.dtype),
-            -1.0 + torch.cumsum(gaps, dim=0),
-        ])
+        return torch.cat(
+            [
+                torch.tensor([-1.0], device=gaps.device, dtype=gaps.dtype),
+                -1.0 + torch.cumsum(gaps, dim=0),
+            ]
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = _clamp_unit_interval(x)
@@ -195,10 +238,10 @@ class AdaptivePiecewiseLinearBasis(nn.Module):
             return basis
 
         # Per-knot effective spacing: min of left and right gaps
-        raw_gaps = knots[1:] - knots[:-1]                              # [n-1]
-        left_sp = torch.cat([raw_gaps[:1], raw_gaps])                  # [n]
-        right_sp = torch.cat([raw_gaps, raw_gaps[-1:]])                # [n]
-        spacing = torch.min(left_sp, right_sp).clamp(min=1e-6)        # [n]
+        raw_gaps = knots[1:] - knots[:-1]  # [n-1]
+        left_sp = torch.cat([raw_gaps[:1], raw_gaps])  # [n]
+        right_sp = torch.cat([raw_gaps, raw_gaps[-1:]])  # [n]
+        spacing = torch.min(left_sp, right_sp).clamp(min=1e-6)  # [n]
 
         # Hat basis: h_i(x) = max(0, 1 - |x - c_i| / sigma_i)
         basis = torch.clamp(
@@ -209,10 +252,12 @@ class AdaptivePiecewiseLinearBasis(nn.Module):
         if self.num_knots == self.k_max:
             return basis
         if self.num_knots > self.k_max:
-            return basis[..., :self.k_max]
+            return basis[..., : self.k_max]
         pad = torch.zeros(
-            *basis.shape[:-1], self.k_max - self.num_knots,
-            device=basis.device, dtype=basis.dtype,
+            *basis.shape[:-1],
+            self.k_max - self.num_knots,
+            device=basis.device,
+            dtype=basis.dtype,
         )
         return torch.cat([basis, pad], dim=-1)
 
@@ -230,6 +275,7 @@ class HeterogeneousBasis(nn.Module):
         families: Sequence[str] = BASIS_FAMILY_NAMES,
         fourier_max_freq: float | None = None,
         piecewise_num_knots: int | None = None,
+        rbf_bandwidth: float | None = None,
         adaptive_knots: bool = False,
     ) -> None:
         super().__init__()
@@ -237,7 +283,7 @@ class HeterogeneousBasis(nn.Module):
         normalized = []
         for family in families:
             name = str(family).lower().strip()
-            if name not in BASIS_FAMILY_NAMES:
+            if name not in SUPPORTED_BASIS_FAMILY_NAMES:
                 raise ValueError(f"Unsupported basis family: {family}")
             if name not in normalized:
                 normalized.append(name)
@@ -246,10 +292,12 @@ class HeterogeneousBasis(nn.Module):
         self.families = tuple(normalized)
         self.fourier_max_freq = fourier_max_freq
         self.piecewise_num_knots = piecewise_num_knots
+        self.rbf_bandwidth = rbf_bandwidth
         # Adaptive knots: learnable piecewise-linear knot positions
         if adaptive_knots and "piecewise_linear" in self.families:
             self._adaptive_pl = AdaptivePiecewiseLinearBasis(
-                k_max, num_knots=piecewise_num_knots,
+                k_max,
+                num_knots=piecewise_num_knots,
             )
         else:
             self._adaptive_pl = None
@@ -266,6 +314,7 @@ class HeterogeneousBasis(nn.Module):
                     self.k_max,
                     fourier_max_freq=self.fourier_max_freq,
                     piecewise_num_knots=self.piecewise_num_knots,
+                    rbf_bandwidth=self.rbf_bandwidth,
                 )
         return out
 

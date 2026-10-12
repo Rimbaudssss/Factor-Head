@@ -4,7 +4,9 @@ import torch
 import torch.nn.functional as F
 
 
-def d_adv_loss(real_scores: torch.Tensor, fake_scores: torch.Tensor, loss_type: str = "hinge") -> torch.Tensor:
+def d_adv_loss(
+    real_scores: torch.Tensor, fake_scores: torch.Tensor, loss_type: str = "hinge"
+) -> torch.Tensor:
     loss_type = loss_type.lower()
     if loss_type == "hinge":
         return (F.relu(1.0 - real_scores) + F.relu(1.0 + fake_scores)).mean()
@@ -61,7 +63,9 @@ def gradient_penalty(
     return ((grad_norm - 1.0) ** 2).mean()
 
 
-def smoothness_loss(coeff: Optional[torch.Tensor], basis_mask: Optional[torch.Tensor]) -> torch.Tensor:
+def smoothness_loss(
+    coeff: Optional[torch.Tensor], basis_mask: Optional[torch.Tensor]
+) -> torch.Tensor:
     """L_smooth = lambda_s * sum_{j,k} ||D2(c_{j,k} * mask_{j,k})||^2.
 
     Supports both per-family KAN coefficients ``[n_t, m, n_families, max_w, k_max]``
@@ -69,7 +73,11 @@ def smoothness_loss(coeff: Optional[torch.Tensor], basis_mask: Optional[torch.Te
     Basis masks have shape ``[n_t, m, k_max]``.
     """
     if coeff is None or basis_mask is None:
-        device = coeff.device if coeff is not None else (basis_mask.device if basis_mask is not None else "cpu")
+        device = (
+            coeff.device
+            if coeff is not None
+            else (basis_mask.device if basis_mask is not None else "cpu")
+        )
         return torch.zeros((), device=device)
     if coeff.ndim == 5 and basis_mask.ndim == 3:
         # Per-family KAN coeff: [n_t, m, n_families, max_w, k_max]
@@ -213,6 +221,7 @@ def generator_regularization(
 #  VAE losses                                                         #
 # ------------------------------------------------------------------ #
 
+
 def vae_kl_loss(mu: torch.Tensor, logvar: torch.Tensor) -> torch.Tensor:
     """KL(q(z|x) || N(0,I)), summed over z_dim, averaged over batch.
 
@@ -254,7 +263,11 @@ def vae_recon_loss(
         if sigma is not None:
             eq = cont_target - torch.tanh(cont_raw)
             per_elem = eq.pow(2) / (2.0 * sigma.pow(2)) + torch.log(sigma)
-            mse = per_elem.mean(dim=1).mean(dim=0) if recon_per_feature else per_elem.sum(dim=1).mean(dim=0)
+            mse = (
+                per_elem.mean(dim=1).mean(dim=0)
+                if recon_per_feature
+                else per_elem.sum(dim=1).mean(dim=0)
+            )
         else:
             mse = F.mse_loss(cont_raw, cont_target, reduction="none")
             mse = mse.mean(dim=1).mean(dim=0) if recon_per_feature else mse.sum(dim=1).mean(dim=0)
@@ -289,7 +302,14 @@ def vae_loss(
     recon_per_feature: bool = False,
 ) -> Tuple[torch.Tensor, Dict[str, float]]:
     """Combined VAE ELBO loss = loss_factor * recon + beta * KL."""
-    recon, info = vae_recon_loss(cont_raw, cont_target, cat_logits_list, cat_target_groups, sigma=sigma, recon_per_feature=recon_per_feature)
+    recon, info = vae_recon_loss(
+        cont_raw,
+        cont_target,
+        cat_logits_list,
+        cat_target_groups,
+        sigma=sigma,
+        recon_per_feature=recon_per_feature,
+    )
     kl = vae_kl_loss(mu, logvar)
     total = loss_factor * recon + beta * kl
     info["kl"] = float(kl.detach().item())
@@ -302,6 +322,7 @@ def vae_loss(
 # ------------------------------------------------------------------ #
 #  DDPM losses                                                        #
 # ------------------------------------------------------------------ #
+
 
 def ddpm_denoise_loss(
     eps_pred: torch.Tensor,

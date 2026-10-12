@@ -42,7 +42,9 @@ def _original_categorical_cols(preprocessor) -> list[str]:
     return [col for col in meta.original_columns if col not in cont_cols]
 
 
-def _categorical_levels(preprocessor, col: str, real_df: pd.DataFrame, fake_df: pd.DataFrame) -> list[str]:
+def _categorical_levels(
+    preprocessor, col: str, real_df: pd.DataFrame, fake_df: pd.DataFrame
+) -> list[str]:
     meta = preprocessor.metadata
     assert meta is not None
     if col in getattr(preprocessor, "_cat_raw_values", {}):
@@ -110,7 +112,9 @@ def js_divergence(p: np.ndarray, q: np.ndarray, eps: float = 1e-12) -> float:
     return float(0.5 * (kl_pm + kl_qm))
 
 
-def marginal_metrics(real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor) -> Dict[str, float]:
+def marginal_metrics(
+    real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor
+) -> Dict[str, float]:
     out: Dict[str, float] = {}
     cont_scores = []
     for col in _original_continuous_cols(preprocessor):
@@ -127,7 +131,9 @@ def marginal_metrics(real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor)
     out["marginal_cont_ks_mean"] = float(np.mean(cont_scores)) if cont_scores else 0.0
 
     cat_scores = []
-    safe_cat_cols = _safe_categorical_cols(real_df, fake_df, _original_categorical_cols(preprocessor))
+    safe_cat_cols = _safe_categorical_cols(
+        real_df, fake_df, _original_categorical_cols(preprocessor)
+    )
     out["marginal_cat_cols_evaluated"] = float(len(safe_cat_cols))
     out["marginal_cat_cols_skipped_high_card"] = float(
         max(0, len(_original_categorical_cols(preprocessor)) - len(safe_cat_cols))
@@ -136,8 +142,18 @@ def marginal_metrics(real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor)
         if col not in real_df.columns or col not in fake_df.columns:
             continue
         cats = _categorical_levels(preprocessor, col, real_df, fake_df)
-        r_counts = _to_str_series(real_df[col]).value_counts().reindex(cats, fill_value=0).to_numpy(np.float64)
-        f_counts = _to_str_series(fake_df[col]).value_counts().reindex(cats, fill_value=0).to_numpy(np.float64)
+        r_counts = (
+            _to_str_series(real_df[col])
+            .value_counts()
+            .reindex(cats, fill_value=0)
+            .to_numpy(np.float64)
+        )
+        f_counts = (
+            _to_str_series(fake_df[col])
+            .value_counts()
+            .reindex(cats, fill_value=0)
+            .to_numpy(np.float64)
+        )
         score = js_divergence(r_counts, f_counts)
         out[f"js_{col}"] = float(score)
         cat_scores.append(score)
@@ -193,12 +209,22 @@ def _correlation_ratio(categories: pd.Series, values: pd.Series) -> float:
     return float(np.sqrt(eta2))
 
 
-def categorical_dependency_metrics(real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor) -> Dict[str, float]:
+def categorical_dependency_metrics(
+    real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor
+) -> Dict[str, float]:
     out: Dict[str, float] = {}
 
-    raw_cat_cols = [col for col in _original_categorical_cols(preprocessor) if col in real_df.columns and col in fake_df.columns]
+    raw_cat_cols = [
+        col
+        for col in _original_categorical_cols(preprocessor)
+        if col in real_df.columns and col in fake_df.columns
+    ]
     cat_cols = _safe_categorical_cols(real_df, fake_df, raw_cat_cols, max_unique=500)
-    cont_cols = [col for col in _original_continuous_cols(preprocessor) if col in real_df.columns and col in fake_df.columns]
+    cont_cols = [
+        col
+        for col in _original_continuous_cols(preprocessor)
+        if col in real_df.columns and col in fake_df.columns
+    ]
     out["dep_cat_cols_evaluated"] = float(len(cat_cols))
     out["dep_cat_cols_skipped_high_card"] = float(max(0, len(raw_cat_cols) - len(cat_cols)))
 
@@ -229,9 +255,17 @@ def conditional_fidelity_metrics(
     max_values_per_col: int = 20,
 ) -> Dict[str, float]:
     out: Dict[str, float] = {}
-    raw_cat_cols = [col for col in _original_categorical_cols(preprocessor) if col in real_df.columns and col in fake_df.columns]
+    raw_cat_cols = [
+        col
+        for col in _original_categorical_cols(preprocessor)
+        if col in real_df.columns and col in fake_df.columns
+    ]
     cat_cols = _safe_categorical_cols(real_df, fake_df, raw_cat_cols, max_unique=500)
-    cont_cols = [col for col in _original_continuous_cols(preprocessor) if col in real_df.columns and col in fake_df.columns]
+    cont_cols = [
+        col
+        for col in _original_continuous_cols(preprocessor)
+        if col in real_df.columns and col in fake_df.columns
+    ]
 
     cont_scores = []
     cat_scores = []
@@ -259,8 +293,16 @@ def conditional_fidelity_metrics(
             evaluated_groups += 1
 
             for cont_col in cont_cols:
-                r = pd.to_numeric(real_df.loc[r_mask, cont_col], errors="coerce").dropna().to_numpy(np.float64)
-                f = pd.to_numeric(fake_df.loc[f_mask, cont_col], errors="coerce").dropna().to_numpy(np.float64)
+                r = (
+                    pd.to_numeric(real_df.loc[r_mask, cont_col], errors="coerce")
+                    .dropna()
+                    .to_numpy(np.float64)
+                )
+                f = (
+                    pd.to_numeric(fake_df.loc[f_mask, cont_col], errors="coerce")
+                    .dropna()
+                    .to_numpy(np.float64)
+                )
                 if r.size == 0 or f.size == 0:
                     continue
                 cont_scores.append(ks_stat(r, f))
@@ -270,10 +312,16 @@ def conditional_fidelity_metrics(
                     continue
                 cats = _categorical_levels(preprocessor, cat_col, real_df, fake_df)
                 r_counts = (
-                    _to_str_series(real_df.loc[r_mask, cat_col]).value_counts().reindex(cats, fill_value=0).to_numpy(np.float64)
+                    _to_str_series(real_df.loc[r_mask, cat_col])
+                    .value_counts()
+                    .reindex(cats, fill_value=0)
+                    .to_numpy(np.float64)
                 )
                 f_counts = (
-                    _to_str_series(fake_df.loc[f_mask, cat_col]).value_counts().reindex(cats, fill_value=0).to_numpy(np.float64)
+                    _to_str_series(fake_df.loc[f_mask, cat_col])
+                    .value_counts()
+                    .reindex(cats, fill_value=0)
+                    .to_numpy(np.float64)
                 )
                 cat_scores.append(js_divergence(r_counts, f_counts))
 
@@ -285,7 +333,9 @@ def conditional_fidelity_metrics(
     return out
 
 
-def corr_error(real_x: np.ndarray, fake_x: np.ndarray, cont_indices=None, on_all_dims: bool = False) -> float:
+def corr_error(
+    real_x: np.ndarray, fake_x: np.ndarray, cont_indices=None, on_all_dims: bool = False
+) -> float:
     if not on_all_dims and cont_indices is not None and len(cont_indices) > 0:
         real_x = real_x[:, cont_indices]
         fake_x = fake_x[:, cont_indices]
@@ -321,7 +371,9 @@ def _normalize_label_series(series: pd.Series) -> pd.Series:
     )
 
 
-def _coerce_to_known_labels(series: pd.Series, valid_labels: pd.Index, fallback_label: str) -> pd.Series:
+def _coerce_to_known_labels(
+    series: pd.Series, valid_labels: pd.Index, fallback_label: str
+) -> pd.Series:
     normalized = _normalize_label_series(series)
     return normalized.where(normalized.isin(valid_labels), fallback_label)
 
@@ -350,7 +402,9 @@ def _backend_unavailable_result(base_prefix: str, backend: str, reason: str) -> 
     }
 
 
-def _expand_proba_to_full_classes(proba: np.ndarray, class_indices: np.ndarray, n_classes: int) -> np.ndarray:
+def _expand_proba_to_full_classes(
+    proba: np.ndarray, class_indices: np.ndarray, n_classes: int
+) -> np.ndarray:
     full = np.zeros((proba.shape[0], n_classes), dtype=np.float64)
     full[:, class_indices.astype(int)] = proba
     return full
@@ -493,7 +547,9 @@ def utility_tstr(
         real_label_space = _normalize_label_series(y_real_test)
         synth_label_space = _normalize_label_series(y_syn)
         valid_labels = pd.Index(
-            pd.concat([real_label_space, synth_label_space], ignore_index=True).drop_duplicates().tolist()
+            pd.concat([real_label_space, synth_label_space], ignore_index=True)
+            .drop_duplicates()
+            .tolist()
         )
         if len(valid_labels) == 0:
             return {"utility_skipped": 1.0, "utility_reason": "no valid labels"}
@@ -501,7 +557,9 @@ def utility_tstr(
 
         le.fit(valid_labels.tolist())
         y_syn_enc = le.transform(_coerce_to_known_labels(y_syn, valid_labels, fallback_label))
-        y_real_test_enc = le.transform(_coerce_to_known_labels(y_real_test, valid_labels, fallback_label))
+        y_real_test_enc = le.transform(
+            _coerce_to_known_labels(y_real_test, valid_labels, fallback_label)
+        )
         n_classes = len(le.classes_)
 
         def _make_classifier(backend: str):
@@ -527,7 +585,9 @@ def utility_tstr(
                         batch_size=int(eval_cfg.get("utility_mlp_batch_size", 256)),
                         max_iter=int(eval_cfg.get("utility_mlp_max_iter", 300)),
                         alpha=float(eval_cfg.get("utility_mlp_alpha", 1e-4)),
-                        learning_rate_init=float(eval_cfg.get("utility_mlp_learning_rate_init", 1e-3)),
+                        learning_rate_init=float(
+                            eval_cfg.get("utility_mlp_learning_rate_init", 1e-3)
+                        ),
                         early_stopping=bool(eval_cfg.get("utility_mlp_early_stopping", True)),
                         n_iter_no_change=int(eval_cfg.get("utility_mlp_n_iter_no_change", 20)),
                         random_state=random_state,
@@ -581,6 +641,7 @@ def utility_tstr(
                 results.update(_backend_unavailable_result("tstr", backend, f"fit_failed: {exc}"))
 
     elif task_type == "regression":
+
         def _make_regressor(backend: str):
             backend = backend.lower()
             if backend in {"logreg", "linear"}:
@@ -601,7 +662,9 @@ def utility_tstr(
                             batch_size=int(eval_cfg.get("utility_mlp_batch_size", 256)),
                             max_iter=int(eval_cfg.get("utility_mlp_max_iter", 300)),
                             alpha=float(eval_cfg.get("utility_mlp_alpha", 1e-4)),
-                            learning_rate_init=float(eval_cfg.get("utility_mlp_learning_rate_init", 1e-3)),
+                            learning_rate_init=float(
+                                eval_cfg.get("utility_mlp_learning_rate_init", 1e-3)
+                            ),
                             early_stopping=bool(eval_cfg.get("utility_mlp_early_stopping", True)),
                             n_iter_no_change=int(eval_cfg.get("utility_mlp_n_iter_no_change", 20)),
                             random_state=random_state,
@@ -657,7 +720,9 @@ def utility_tstr(
 utility_tstr_trts = utility_tstr
 
 
-def try_sdmetrics_score(real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor) -> Dict[str, float]:
+def try_sdmetrics_score(
+    real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor
+) -> Dict[str, float]:
     try:
         from sdmetrics.reports.single_table import QualityReport  # type: ignore
     except Exception:
@@ -671,7 +736,9 @@ def try_sdmetrics_score(real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocess
         else:
             metadata["columns"][col] = {"sdtype": "categorical"}
     try:
-        import io, contextlib
+        import io
+        import contextlib
+
         report = QualityReport()
         with contextlib.redirect_stdout(io.StringIO()):
             report.generate(real_data=real_df, synthetic_data=fake_df, metadata=metadata)
@@ -692,11 +759,17 @@ def compute_dcr(
     real-train sample distance. Larger values imply lower memorization risk.
     """
     if real_x.ndim != 2 or fake_x.ndim != 2:
-        raise ValueError(f"real_x and fake_x must be 2D arrays, got {real_x.shape} and {fake_x.shape}")
+        raise ValueError(
+            f"real_x and fake_x must be 2D arrays, got {real_x.shape} and {fake_x.shape}"
+        )
     if real_x.shape[1] != fake_x.shape[1]:
         raise ValueError(f"Feature dims do not match: {real_x.shape[1]} vs {fake_x.shape[1]}")
     if len(real_x) == 0 or len(fake_x) == 0:
-        return {"privacy_dcr_mean": 0.0, "privacy_dcr_5th_percentile": 0.0, "privacy_exact_match_rate": 0.0}
+        return {
+            "privacy_dcr_mean": 0.0,
+            "privacy_dcr_5th_percentile": 0.0,
+            "privacy_exact_match_rate": 0.0,
+        }
 
     from sklearn.metrics import pairwise_distances
 
@@ -705,8 +778,12 @@ def compute_dcr(
     n_fake = min(len(fake_x), int(sample_size))
     real_idx = rng.choice(len(real_x), size=n_real, replace=False)
     fake_idx = rng.choice(len(fake_x), size=n_fake, replace=False)
-    rx = np.nan_to_num(real_x[real_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
-    fx = np.nan_to_num(fake_x[fake_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
+    rx = np.nan_to_num(real_x[real_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32, copy=False
+    )
+    fx = np.nan_to_num(fake_x[fake_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32, copy=False
+    )
 
     dists = pairwise_distances(fx, rx, metric="euclidean")
     min_dists = np.min(dists, axis=1)
@@ -730,7 +807,9 @@ def compute_privacy_nndr(
     sample is closer to real data than to the synthetic manifold itself.
     """
     if real_x.ndim != 2 or fake_x.ndim != 2:
-        raise ValueError(f"real_x and fake_x must be 2D arrays, got {real_x.shape} and {fake_x.shape}")
+        raise ValueError(
+            f"real_x and fake_x must be 2D arrays, got {real_x.shape} and {fake_x.shape}"
+        )
     if real_x.shape[1] != fake_x.shape[1]:
         raise ValueError(f"Feature dims do not match: {real_x.shape[1]} vs {fake_x.shape[1]}")
     if len(real_x) == 0 or len(fake_x) < 2:
@@ -748,8 +827,12 @@ def compute_privacy_nndr(
     n_fake = min(len(fake_x), int(sample_size))
     real_idx = rng.choice(len(real_x), size=n_real, replace=False)
     fake_idx = rng.choice(len(fake_x), size=n_fake, replace=False)
-    rx = np.nan_to_num(real_x[real_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
-    fx = np.nan_to_num(fake_x[fake_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
+    rx = np.nan_to_num(real_x[real_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32, copy=False
+    )
+    fx = np.nan_to_num(fake_x[fake_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32, copy=False
+    )
 
     d_real = pairwise_distances(fx, rx, metric="euclidean")
     nn_real = np.min(d_real, axis=1)
@@ -809,9 +892,15 @@ def compute_dcr_holdout(
     test_idx = rng.choice(len(real_test_x), size=n_test, replace=False)
     fake_idx = rng.choice(len(fake_x), size=n_fake, replace=False)
 
-    tx = np.nan_to_num(real_train_x[train_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
-    hx = np.nan_to_num(real_test_x[test_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
-    fx = np.nan_to_num(fake_x[fake_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
+    tx = np.nan_to_num(real_train_x[train_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32, copy=False
+    )
+    hx = np.nan_to_num(real_test_x[test_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32, copy=False
+    )
+    fx = np.nan_to_num(fake_x[fake_idx], nan=0.0, posinf=0.0, neginf=0.0).astype(
+        np.float32, copy=False
+    )
 
     d_train = pairwise_distances(fx, tx, metric="euclidean")
     d_test = pairwise_distances(fx, hx, metric="euclidean")
@@ -852,7 +941,9 @@ def condition_satisfaction_rate(
     return out
 
 
-def feature_zero_ratio_metrics(real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor) -> Dict[str, float]:
+def feature_zero_ratio_metrics(
+    real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor
+) -> Dict[str, float]:
     """Compare zero inflation patterns between real and synthetic continuous columns."""
     out: Dict[str, float] = {}
     errors = []
@@ -872,7 +963,9 @@ def feature_zero_ratio_metrics(real_df: pd.DataFrame, fake_df: pd.DataFrame, pre
     return out
 
 
-def feature_variance_ratio_metrics(real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor) -> Dict[str, float]:
+def feature_variance_ratio_metrics(
+    real_df: pd.DataFrame, fake_df: pd.DataFrame, preprocessor
+) -> Dict[str, float]:
     """Compare continuous-column variance preservation between real and synthetic tables."""
     out: Dict[str, float] = {}
     ratio_errors = []
@@ -911,6 +1004,7 @@ def compute_all_metrics(
     compute_sdmetrics: bool = False,
     dcr_sample_size: int = 2000,
 ) -> Dict[str, float]:
+    eval_cfg = eval_cfg or {}
     out: Dict[str, float] = {}
     out["real_train_rows"] = float(len(real_train_df))
     out["real_test_rows"] = float(len(real_test_df))
@@ -922,7 +1016,9 @@ def compute_all_metrics(
     out.update(feature_variance_ratio_metrics(real_test_df, synth_df, preprocessor))
     meta = preprocessor.metadata
     assert meta is not None
-    out["corr_error"] = corr_error(real_train_x, synth_x, cont_indices=meta.cont_indices, on_all_dims=corr_on_all_dims)
+    out["corr_error"] = corr_error(
+        real_train_x, synth_x, cont_indices=meta.cont_indices, on_all_dims=corr_on_all_dims
+    )
     dcr_real = real_train_x[:, meta.cont_indices] if len(meta.cont_indices) > 0 else real_train_x
     dcr_test = real_test_x[:, meta.cont_indices] if len(meta.cont_indices) > 0 else real_test_x
     dcr_fake = synth_x[:, meta.cont_indices] if len(meta.cont_indices) > 0 else synth_x
@@ -930,11 +1026,14 @@ def compute_all_metrics(
         out.update(compute_dcr(dcr_real, dcr_fake, sample_size=dcr_sample_size))
         out.update(compute_privacy_nndr(dcr_real, dcr_fake, sample_size=dcr_sample_size))
         out.update(compute_dcr_holdout(dcr_real, dcr_test, dcr_fake, sample_size=dcr_sample_size))
-    out.update(utility_tstr(real_test_df, synth_df, target_col, task_type, eval_cfg=eval_cfg))
-    # TRTR: train on real, test on real — upper-bound reference
-    trtr_raw = utility_tstr(real_test_df, real_train_df, target_col, task_type, eval_cfg=eval_cfg)
-    for k, v in trtr_raw.items():
-        out[k.replace("tstr", "trtr", 1)] = v
+    if eval_cfg.get("tstr_enabled", True):
+        out.update(utility_tstr(real_test_df, synth_df, target_col, task_type, eval_cfg=eval_cfg))
+        # TRTR uses the same held-out test set with real training rows.
+        trtr_raw = utility_tstr(
+            real_test_df, real_train_df, target_col, task_type, eval_cfg=eval_cfg
+        )
+        for k, v in trtr_raw.items():
+            out[k.replace("tstr", "trtr", 1)] = v
     if compute_sdmetrics:
         out.update(try_sdmetrics_score(real_test_df, synth_df, preprocessor))
     return out
@@ -943,6 +1042,7 @@ def compute_all_metrics(
 # ------------------------------------------------------------------ #
 #  Support recovery metrics                                           #
 # ------------------------------------------------------------------ #
+
 
 def support_recovery_metrics(
     learned_support: np.ndarray,

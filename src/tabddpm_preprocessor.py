@@ -88,7 +88,9 @@ class TabDDPMPreprocessor:
         target_col: Optional[str] = None,
         seed: Optional[int] = None,
     ) -> None:
-        self._categorical_cols_given = list(categorical_cols) if categorical_cols is not None else None
+        self._categorical_cols_given = (
+            list(categorical_cols) if categorical_cols is not None else None
+        )
         self._continuous_cols_given = list(continuous_cols) if continuous_cols is not None else None
         self.n_quantiles = int(n_quantiles)
         self.target_col = target_col
@@ -106,7 +108,8 @@ class TabDDPMPreprocessor:
             cat_cols = [c for c in self._categorical_cols_given if c in cols]
         else:
             cat_cols = [
-                c for c in cols
+                c
+                for c in cols
                 if df[c].dtype == "object"
                 or df[c].dtype.name == "category"
                 or pd.api.types.is_string_dtype(df[c])
@@ -138,7 +141,9 @@ class TabDDPMPreprocessor:
                 dtype=np.int64,
             )
             cat_train = self._ord.fit_transform(df[cat_cols]).astype(np.int64)
-            self._cat_max_values = cat_train.max(axis=0) if cat_train.size else np.zeros(0, dtype=np.int64)
+            self._cat_max_values = (
+                cat_train.max(axis=0) if cat_train.size else np.zeros(0, dtype=np.int64)
+            )
             for col, categories in zip(cat_cols, self._ord.categories_):
                 labels = list(categories.tolist())
                 cat_label_maps[col] = labels
@@ -240,7 +245,7 @@ class TabDDPMPreprocessor:
         n_rows = x_num.shape[0] if x_num.size else x_cat.shape[0]
         encoded = np.zeros((n_rows, meta.encoded_dim), dtype=np.float32)
         if meta.n_num > 0:
-            encoded[:, :meta.n_num] = x_num.astype(np.float32, copy=False)
+            encoded[:, : meta.n_num] = x_num.astype(np.float32, copy=False)
 
         for i, col in enumerate(meta.categorical_cols):
             group = meta.cat_groups[i]
@@ -264,7 +269,7 @@ class TabDDPMPreprocessor:
         result: Dict[str, Any] = {}
 
         if meta.n_num > 0:
-            num_encoded = x[:, :meta.n_num].astype(np.float64)
+            num_encoded = x[:, : meta.n_num].astype(np.float64)
             num_raw = self._qt.inverse_transform(num_encoded)
             for j, col in enumerate(meta.continuous_cols):
                 result[col] = num_raw[:, j]

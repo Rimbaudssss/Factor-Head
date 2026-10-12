@@ -1,3 +1,5 @@
+"""Compatibility entrypoint for the repository-level benchmark runner."""
+
 import runpy
 import sys
 from pathlib import Path

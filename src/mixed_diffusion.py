@@ -8,18 +8,21 @@ Paper-faithful implementation of the TabDDPM diffusion process:
 Reference: Kotelnikov et al., "TabDDPM: Modelling Tabular Data with Diffusion
 Models", ICML 2023.  Code adapted from
 ``https://github.com/yandex-research/tab-ddpm/blob/main/tab_ddpm/gaussian_multinomial_diffsuion.py``
-with simplifications and integration into the FG-KAN codebase.
+with simplifications and integration into the FG codebase.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+if TYPE_CHECKING:
+    from .fg_ddpm import FGDDPMModel
 
 
 _EPS = 1e-30
@@ -28,6 +31,7 @@ _EPS = 1e-30
 # ------------------------------------------------------------------ #
 #  Log-space arithmetic                                               #
 # ------------------------------------------------------------------ #
+
 
 def log_add_exp(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     """Numerically stable log(exp(a) + exp(b))."""
@@ -52,6 +56,7 @@ def mean_flat(x: torch.Tensor) -> torch.Tensor:
 #  Index / one-hot conversion                                         #
 # ------------------------------------------------------------------ #
 
+
 def index_to_log_onehot(
     x_int: torch.Tensor,
     num_classes: np.ndarray,
@@ -75,7 +80,7 @@ def index_to_log_onehot(
     for i, sl in enumerate(slices):
         sl_t = torch.from_numpy(sl).to(x_int.device)
         idx = x_int[:, i].clamp(0, len(sl) - 1).long()
-        cols = sl_t[idx]                           # [B]
+        cols = sl_t[idx]  # [B]
         log_onehot[torch.arange(B, device=x_int.device), cols] = 0.0
     return log_onehot
 
@@ -100,7 +105,7 @@ def ohe_to_categories(
     cat = torch.zeros(B, m, device=ohe.device, dtype=torch.long)
     offset = 0
     for i, K in enumerate(num_classes):
-        cat[:, i] = ohe[:, offset: offset + K].argmax(dim=1)
+        cat[:, i] = ohe[:, offset : offset + K].argmax(dim=1)
         offset += K
     return cat
 
@@ -132,6 +137,7 @@ def sliced_logsumexp(
 #  MultinomialDiffusion                                               #
 # ------------------------------------------------------------------ #
 
+
 class MultinomialDiffusion(nn.Module):
     """Multinomial diffusion for categorical features (log-space, x0-parametrization).
 
@@ -155,8 +161,12 @@ class MultinomialDiffusion(nn.Module):
         self.register_buffer(
             "num_classes_expanded",
             torch.from_numpy(
-                np.concatenate([num_classes[i].repeat(num_classes[i]) for i in range(len(num_classes))])
-            ).float().to(device),
+                np.concatenate(
+                    [num_classes[i].repeat(num_classes[i]) for i in range(len(num_classes))]
+                )
+            )
+            .float()
+            .to(device),
         )
 
         # Slices for indexing each feature's block in the concatenated one-hot vector
@@ -188,7 +198,7 @@ class MultinomialDiffusion(nn.Module):
 
     def q_pred(self, log_x_start: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         """q(x_t | x_0) in log-space: alpha_bar * x_0 + (1 - alpha_bar) / K."""
-        log_ab = self.log_cumprod_alpha[t].unsqueeze(-1)          # [B,1]
+        log_ab = self.log_cumprod_alpha[t].unsqueeze(-1)  # [B,1]
         log_1_min_ab = self.log_1_min_cumprod_alpha[t].unsqueeze(-1)
         return log_add_exp(
             log_x_start + log_ab,
@@ -260,7 +270,7 @@ class MultinomialDiffusion(nn.Module):
             gumbel = -torch.log(-torch.log(uniform + _EPS) + _EPS)
             sample = (gumbel + group_logits).argmax(dim=1)
             full_sample.append(sample.unsqueeze(1))
-        full_sample = torch.cat(full_sample, dim=1)           # [B, m]
+        full_sample = torch.cat(full_sample, dim=1)  # [B, m]
         return index_to_log_onehot(full_sample, self.num_classes_np, self.slices_for_classes)
 
     @torch.no_grad()
@@ -325,6 +335,7 @@ class MultinomialDiffusion(nn.Module):
 #  Mixed loss & sampling                                              #
 # ------------------------------------------------------------------ #
 
+
 def extract(a: torch.Tensor, t: torch.Tensor, x_shape: torch.Size) -> torch.Tensor:
     """Index into ``a`` with ``t`` and reshape for broadcasting."""
     out = a[t]
@@ -383,7 +394,7 @@ def mixed_forward_and_loss(
         for g in cat_groups:
             g_t = torch.tensor(g, device=device, dtype=torch.long)
             cat_int_list.append(x_0[:, g_t].argmax(dim=1))
-        x_cat_int = torch.stack(cat_int_list, dim=1)            # [B, m]
+        x_cat_int = torch.stack(cat_int_list, dim=1)  # [B, m]
         log_x_cat = index_to_log_onehot(x_cat_int, multi.num_classes_np, multi.slices_for_classes)
     else:
         log_x_cat = x_0[:, :0]
@@ -421,7 +432,11 @@ def mixed_forward_and_loss(
     if n_cat_total > 0:
         # VB stochastic for categorical
         loss_multi = multi.multinomial_loss(
-            model_out_cat, log_x_cat, log_x_cat_t, t, pt,
+            model_out_cat,
+            log_x_cat,
+            log_x_cat_t,
+            t,
+            pt,
         ) / max(1, len(multi.num_classes_np))
 
     # Compute x_0_pred for numerical features (used by stats_match in training loop)
@@ -435,11 +450,15 @@ def mixed_forward_and_loss(
     aux["_stats_t"] = t
 
     total = loss_gauss.mean() + loss_multi.mean()
-    return total, {
-        "loss_total": float(total.detach().item()),
-        "mse": float(loss_gauss.mean().detach().item()),
-        "multi_vb": float(loss_multi.mean().detach().item()),
-    }, aux
+    return (
+        total,
+        {
+            "loss_total": float(total.detach().item()),
+            "mse": float(loss_gauss.mean().detach().item()),
+            "multi_vb": float(loss_multi.mean().detach().item()),
+        },
+        aux,
+    )
 
 
 @torch.no_grad()
@@ -459,9 +478,6 @@ def mixed_sample(
     multi = model._multi_diff
     n_num = model._num_numerical
     n_cat_total = model._num_cat_total
-    cat_groups = model._cat_groups
-    cont_indices = model._cont_indices
-
     # Start from noise
     z_num = torch.randn(n, n_num, device=device) if n_num > 0 else torch.zeros(n, 0, device=device)
     if n_cat_total > 0:

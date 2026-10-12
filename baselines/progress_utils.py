@@ -4,6 +4,8 @@ import threading
 from pathlib import Path
 from typing import Dict, Optional
 
+from src.naming import display_model_name, normalize_model_name
+
 
 def estimate_epoch_steps(train_rows: int, batch_size: int) -> int:
     safe_batch_size = max(1, int(batch_size))
@@ -34,7 +36,7 @@ def create_train_diagnostics(
         total_steps = steps_per_epoch * int(epochs)
     with diagnostics_path.open("w", encoding="utf-8") as f:
         f.write(
-            f"dataset={dataset_name} seed={seed} model={model_name} "
+            f"dataset={dataset_name} seed={seed} model={normalize_model_name(model_name)} "
             f"train_rows={int(train_rows)} synthetic_rows={int(n_samples)} "
             f"task_type={task_type} target_col={target_col}\n"
         )
@@ -56,7 +58,7 @@ def append_train_diagnostics(diagnostics_path: Path, message: str) -> None:
 
 def print_progress(model_name: str, stage: str, **kwargs) -> None:
     details = " ".join(f"{key}={value}" for key, value in kwargs.items() if value is not None)
-    prefix = f"[{model_name}] {stage}"
+    prefix = f"[{display_model_name(model_name)}] {stage}"
     if details:
         print(f"{prefix} {details}", flush=True)
     else:

@@ -1,4 +1,4 @@
-"""Training loop for FGKAN-TabDDPM and TabDDPM."""
+"""Training loop for FG-TabDDPM and TabDDPM."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Dict, Optional
 import numpy as np
 import torch
 import torch.nn.functional as F
+from sklearn.model_selection import train_test_split
 from tqdm import trange
 
 from .data import build_condition_sampler, load_dataset
@@ -24,6 +25,7 @@ from .train import (
     _basis_mixture_stats,
 )
 from .fg_ddpm import FGDDPMModel, build_ddpm_from_config
+from .naming import normalize_variant
 from .losses import (
     ddpm_denoise_loss,
     generator_regularization,
@@ -35,6 +37,7 @@ from .utils import (
     ensure_dir,
     get_device,
     maybe_max_cuda_memory,
+    resolve_split_seed,
     save_yaml,
     set_seed,
 )
@@ -44,6 +47,7 @@ from .utils import (
 #  Checkpoint helpers                                                 #
 # ------------------------------------------------------------------ #
 
+
 def _save_ddpm_checkpoint(
     path: Path,
     step: int,
@@ -51,10 +55,17 @@ def _save_ddpm_checkpoint(
     optimizer: torch.optim.Optimizer,
     ema: EMA | None,
     extra: Dict | None = None,
+    *,
+    actual_step: Optional[int] = None,
 ) -> None:
     ensure_dir(path.parent)
     ckpt = {
-        "step": step,
+        # ``step`` identifies the parameters stored in this checkpoint.
+        # ``actual_step`` records how far the loop ran before selection or
+        # early stopping.  They differ when checkpoint.pt restores the best
+        # validation state.
+        "step": int(step),
+        "actual_step": int(step if actual_step is None else actual_step),
         "model": model.state_dict(),
         "optimizer": optimizer.state_dict(),
         "ema": ema.state_dict() if ema is not None else None,
@@ -64,9 +75,124 @@ def _save_ddpm_checkpoint(
     torch.save(ckpt, path)
 
 
+def _restore_ddpm_checkpoint(
+    path: Path,
+    model: FGDDPMModel,
+    optimizer: torch.optim.Optimizer,
+    ema: EMA | None,
+    device: torch.device,
+) -> Dict:
+    """Restore a DDPM training checkpoint without changing the public API."""
+    ckpt = torch.load(path, map_location=device, weights_only=False)
+    model.load_state_dict(ckpt["model"])
+    optimizer.load_state_dict(ckpt["optimizer"])
+    if ema is not None and ckpt.get("ema") is not None:
+        ema.load_state_dict(ckpt["ema"])
+    return ckpt
+
+
+def _restore_best_ddpm_checkpoint_if_available(
+    path: Path,
+    *,
+    best_step: Optional[int],
+    actual_step: int,
+    model: FGDDPMModel,
+    optimizer: torch.optim.Optimizer,
+    ema: EMA | None,
+    device: torch.device,
+) -> tuple[int, bool]:
+    """Restore the selected validation state and report its parameter step."""
+    if best_step is None or not path.exists():
+        return int(actual_step), False
+    checkpoint = _restore_ddpm_checkpoint(path, model, optimizer, ema, device)
+    selected_step = int(checkpoint["step"])
+    if selected_step != int(best_step):
+        raise RuntimeError(
+            f"Best checkpoint step mismatch: tracker={best_step}, checkpoint={selected_step}"
+        )
+    return selected_step, True
+
+
+def _split_train_validation_frame(
+    train_df,
+    *,
+    enabled: bool,
+    validation_fraction: float,
+    validation_seed: int,
+    target_col: Optional[str],
+    task_type: Optional[str],
+):
+    """Create a deterministic early-stopping split strictly from train data.
+
+    When early stopping is disabled, the original training rows are retained
+    in full and no validation frame is created.
+    """
+    if not enabled:
+        return (
+            train_df.reset_index(drop=True),
+            None,
+            {
+                "validation_source": "disabled",
+                "validation_seed": int(validation_seed),
+                "validation_fraction": 0.0,
+                "fit_train_rows": int(len(train_df)),
+                "validation_rows": 0,
+                "validation_stratified": False,
+            },
+        )
+
+    fraction = float(validation_fraction)
+    if not 0.0 < fraction < 1.0:
+        raise ValueError(
+            "train.es_validation_fraction must be strictly between 0 and 1 "
+            "when early stopping is enabled"
+        )
+    if len(train_df) < 2:
+        raise ValueError("At least two training rows are required for early stopping")
+
+    stratify = None
+    stratified = False
+    if (
+        str(task_type or "").lower() in {"classification", "binary", "multi", "multiclass"}
+        and target_col
+        and target_col in train_df.columns
+        and not train_df[target_col].isna().any()
+    ):
+        counts = train_df[target_col].value_counts(dropna=False)
+        n_classes = int(len(counts))
+        n_val = int(np.ceil(len(train_df) * fraction))
+        n_fit = int(len(train_df) - n_val)
+        if n_classes > 1 and int(counts.min()) >= 2 and n_val >= n_classes and n_fit >= n_classes:
+            stratify = train_df[target_col]
+            stratified = True
+
+    fit_df, validation_df = train_test_split(
+        train_df,
+        test_size=fraction,
+        random_state=int(validation_seed),
+        shuffle=True,
+        stratify=stratify,
+    )
+    fit_df = fit_df.reset_index(drop=True)
+    validation_df = validation_df.reset_index(drop=True)
+    return (
+        fit_df,
+        validation_df,
+        {
+            "validation_source": "train_split",
+            "validation_seed": int(validation_seed),
+            "validation_fraction": fraction,
+            "fit_train_rows": int(len(fit_df)),
+            "validation_rows": int(len(validation_df)),
+            "validation_stratified": bool(stratified),
+        },
+    )
+
+
 # ------------------------------------------------------------------ #
 #  Main training function                                             #
 # ------------------------------------------------------------------ #
+
 
 def _conditional_cross_entropy(
     logits: torch.Tensor,
@@ -86,7 +212,9 @@ def _conditional_cross_entropy(
             return "focal"
         return default
 
-    def _classification_loss(group_logits: torch.Tensor, target: torch.Tensor, kind: str, gamma: float) -> torch.Tensor:
+    def _classification_loss(
+        group_logits: torch.Tensor, target: torch.Tensor, kind: str, gamma: float
+    ) -> torch.Tensor:
         ce = F.cross_entropy(group_logits, target, reduction="none")
         if kind == "focal":
             pt = torch.exp(-ce)
@@ -127,14 +255,16 @@ def _conditional_cross_entropy(
             continue
         mask = torch.from_numpy(mask_np).to(device=device, dtype=torch.bool)
         target = torch.from_numpy(row_targets[mask_np]).to(device=device, dtype=torch.long)
-        losses.append(_classification_loss(logits[mask][:, encoded_group], target, base_loss_type, base_gamma))
+        losses.append(
+            _classification_loss(logits[mask][:, encoded_group], target, base_loss_type, base_gamma)
+        )
     if not losses:
         return torch.zeros((), device=device)
     return torch.stack(losses).mean()
 
 
 def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
-    """Train an FGKAN-TabDDPM or plain TabDDPM model."""
+    """Train an FG-TabDDPM or plain TabDDPM model."""
     ensure_dir(output_dir)
     project_cfg = config["project"]
     train_cfg = config["train"]
@@ -147,12 +277,41 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
     device = get_device(project_cfg.get("device", "auto"))
 
     # ---- data --------------------------------------------------------
-    data_bundle = load_dataset(config["dataset"], seed=seed, preprocessing_cfg=config.get("preprocessing"))
-    preprocessor = data_bundle["preprocessor"]      # TabularPreprocessor (for eval metrics)
-    train_df = data_bundle["train_df"]
+    split_seed = resolve_split_seed(config)
+    data_bundle = load_dataset(
+        config["dataset"],
+        seed=split_seed,
+        preprocessing_cfg=config.get("preprocessing"),
+    )
+    preprocessor = data_bundle["preprocessor"]  # TabularPreprocessor (for eval metrics)
+    full_train_df = data_bundle["train_df"]
+
+    # Main experiments use fixed steps.  If early stopping is explicitly
+    # enabled, its validation rows must come only from the training partition;
+    # the official test split remains untouched until final evaluation.
+    es_enabled = bool(train_cfg.get("early_stopping", False))
+    es_eval_every = int(train_cfg.get("es_eval_every", 500))
+    es_patience = int(train_cfg.get("es_patience", 5))
+    es_min_delta = float(train_cfg.get("es_min_delta", 0.0))
+    es_min_steps = int(train_cfg.get("es_min_steps", 2000))
+    validation_fraction = float(train_cfg.get("es_validation_fraction", 0.1))
+    raw_validation_seed = train_cfg.get("es_validation_seed")
+    validation_seed = (
+        int(raw_validation_seed)
+        if raw_validation_seed is not None
+        else split_seed + int(train_cfg.get("es_validation_seed_offset", 1009))
+    )
+    train_df, validation_df, validation_info = _split_train_validation_frame(
+        full_train_df,
+        enabled=es_enabled,
+        validation_fraction=validation_fraction,
+        validation_seed=validation_seed,
+        target_col=data_bundle.get("target_col"),
+        task_type=data_bundle.get("task_type"),
+    )
 
     # ---- TabDDPM-native preprocessor (paper-faithful encoding) -------
-    # TabDDPM and FGKAN-TabDDPM share the same dedicated preprocessor.
+    # TabDDPM and FG-TabDDPM share the same dedicated preprocessor.
     from .tabddpm_preprocessor import TabDDPMPreprocessor
 
     # Map working column names (post zero-inflated expansion) back to the
@@ -170,10 +329,7 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
             _zi_value_to_orig[c] if c in _zi_value_to_orig else c
             for c in preprocessor.metadata.continuous_cols
         ]
-        _ddpm_cat = [
-            c for c in preprocessor.metadata.categorical_cols
-            if c not in _zi_is_zero_cols
-        ]
+        _ddpm_cat = [c for c in preprocessor.metadata.categorical_cols if c not in _zi_is_zero_cols]
 
     ddpm_prep = TabDDPMPreprocessor(
         categorical_cols=_ddpm_cat,
@@ -182,20 +338,24 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
         seed=seed,
     ).fit(train_df)
     x_train_num, x_train_cat = ddpm_prep.transform_split(train_df)
-    x_test_num, x_test_cat = ddpm_prep.transform_split(data_bundle["test_df"])
     x_train = ddpm_prep.pack(x_train_num, x_train_cat)
-    x_test = ddpm_prep.pack(x_test_num, x_test_cat)
+    x_validation = None
+    if validation_df is not None:
+        x_val_num, x_val_cat = ddpm_prep.transform_split(validation_df)
+        x_validation = ddpm_prep.pack(x_val_num, x_val_cat)
     meta = ddpm_prep.metadata
     assert meta is not None
 
     # ---- model -------------------------------------------------------
     model = build_ddpm_from_config(config, ddpm_prep, device=device)
     is_fg = model.is_fg  # False for plain TabDDPM denoiser
-    # Plain TabDDPM exposes cond_dim=0 and must stay unconditional even if
-    # a higher-level config accidentally enables conditioning.
-    use_conditioning = bool(cond_cfg.get("enabled", True)) and int(getattr(model, "cond_dim", 0)) > 0
+    conditioning_requested = bool(cond_cfg.get("enabled", False))
+    use_conditioning = conditioning_requested and int(getattr(model, "cond_dim", 0)) > 0
     sampler_cfg = dict(cond_cfg)
     sampler_cfg["enabled"] = use_conditioning
+    # Excluding the target is the safe default for explicitly conditional
+    # paired runs.  Legacy configs can still opt in with an explicit false.
+    sampler_cfg.setdefault("exclude_target_from_conditioning", True)
 
     # Per-dim normalisation for diffusion (critical for mixed one-hot/cont data)
     model.set_data_stats(x_train)
@@ -203,9 +363,7 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
     # ---- optimizer ---------------------------------------------------
     lr = float(ddpm_cfg.get("lr", config["optim"].get("lr_g", 1e-3)))
     # DDPM needs stable momentum — use [0.9, 0.999], NOT the GAN betas [0.5, 0.9]
-    betas = tuple(
-        float(v) for v in ddpm_cfg.get("adam_betas", [0.9, 0.999])
-    )
+    betas = tuple(float(v) for v in ddpm_cfg.get("adam_betas", [0.9, 0.999]))
     wd = float(ddpm_cfg.get("weight_decay", config["optim"].get("weight_decay", 0.0)))
     optimizer = torch.optim.AdamW(model.denoiser.parameters(), lr=lr, betas=betas, weight_decay=wd)
 
@@ -218,27 +376,33 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
 
     # ---- condition sampler -------------------------------------------
     sampler = build_condition_sampler(
-        x_train, ddpm_prep,
+        x_train,
+        ddpm_prep,
         conditioning_cfg=sampler_cfg,
         seed=seed + 7,
         target_col=data_bundle.get("target_col"),
         mode="train",
     )
     # ---- validation sampler + early stopping -------------------------
-    val_sampler = build_condition_sampler(
-        x_test, ddpm_prep,
-        conditioning_cfg=sampler_cfg,
-        seed=seed + 99,
-        target_col=data_bundle.get("target_col"),
-        mode="train",
-    )
-    es_enabled = bool(train_cfg.get("early_stopping", False))
-    es_eval_every = int(train_cfg.get("es_eval_every", 500))
-    es_patience = int(train_cfg.get("es_patience", 5))
-    es_min_delta = float(train_cfg.get("es_min_delta", 0.0))
-    es_min_steps = int(train_cfg.get("es_min_steps", 2000))
+    val_sampler = None
+    if es_enabled:
+        if x_validation is None or len(x_validation) == 0:
+            raise RuntimeError("Early stopping requires a non-empty train-derived validation split")
+        val_sampler = build_condition_sampler(
+            x_validation,
+            ddpm_prep,
+            conditioning_cfg=sampler_cfg,
+            seed=validation_seed + 99,
+            target_col=data_bundle.get("target_col"),
+            mode="train",
+        )
     from .train import EarlyStopping
-    es = EarlyStopping(patience=es_patience, min_delta=es_min_delta, mode="min") if es_enabled else None
+
+    es = (
+        EarlyStopping(patience=es_patience, min_delta=es_min_delta, mode="min")
+        if es_enabled
+        else None
+    )
 
     # ---- hypers ------------------------------------------------------
     batch_size = int(train_cfg["batch_size"])
@@ -251,14 +415,19 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
     _lr_cosine_decay = ddpm_cfg.get("lr_cosine_decay", False)
     _lr_min_ratio = float(ddpm_cfg.get("lr_min_ratio", 0.1))
     import math as _math
+
     if _lr_warmup_steps > 0 or _lr_cosine_decay:
+
         def _lr_lambda(current_step: int) -> float:
             if current_step < _lr_warmup_steps:
                 return current_step / max(_lr_warmup_steps, 1)
             if _lr_cosine_decay:
                 progress = (current_step - _lr_warmup_steps) / max(steps - _lr_warmup_steps, 1)
-                return _lr_min_ratio + (1.0 - _lr_min_ratio) * 0.5 * (1.0 + _math.cos(_math.pi * progress))
+                return _lr_min_ratio + (1.0 - _lr_min_ratio) * 0.5 * (
+                    1.0 + _math.cos(_math.pi * progress)
+                )
             return 1.0
+
         lr_scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, _lr_lambda)
     else:
         lr_scheduler = None
@@ -269,7 +438,9 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
     lambda_gate_target = float(reg_cfg.get("lambda_gate", 1e-3))
     lambda_gate_bin_start = float(reg_cfg.get("lambda_gate_bin_start", 0.0))
     lambda_gate_bin_target = float(reg_cfg.get("lambda_gate_bin", 1e-3))
-    gate_warmup_steps = resolve_warmup_steps(reg_cfg.get("gate_warmup_steps"), steps, default_frac=0.2)
+    gate_warmup_steps = resolve_warmup_steps(
+        reg_cfg.get("gate_warmup_steps"), steps, default_frac=0.2
+    )
     lambda_decorr = float(reg_cfg.get("lambda_decorr", 1e-2))
     lambda_support_sparse_start = float(reg_cfg.get("lambda_support_sparse_start", 0.0))
     lambda_support_sparse_target = float(reg_cfg.get("lambda_support_sparse", 0.0))
@@ -277,16 +448,24 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
     lambda_support_binary_target = float(reg_cfg.get("lambda_support_binary", 0.0))
     lambda_basis_entropy_start = float(reg_cfg.get("lambda_basis_entropy_start", 0.0))
     lambda_basis_entropy_target = float(reg_cfg.get("lambda_basis_entropy", 0.0))
-    support_warmup_steps = resolve_warmup_steps(reg_cfg.get("support_warmup_steps"), steps, default_frac=0.2)
-    basis_warmup_steps = resolve_warmup_steps(reg_cfg.get("basis_warmup_steps"), steps, default_frac=0.2)
+    support_warmup_steps = resolve_warmup_steps(
+        reg_cfg.get("support_warmup_steps"), steps, default_frac=0.2
+    )
+    basis_warmup_steps = resolve_warmup_steps(
+        reg_cfg.get("basis_warmup_steps"), steps, default_frac=0.2
+    )
     # Curriculum learning: delay interpretability regularization
     reg_delay_frac = float(reg_cfg.get("reg_delay_frac", 0.0))
     reg_delay_steps = int(steps * reg_delay_frac)
     lambda_rcm_l2 = float(reg_cfg.get("lambda_rcm_l2", 0.0))
-    support_tau_start = float(config["model"].get("support_tau_start", config["model"].get("support_tau", 0.5)))
+    support_tau_start = float(
+        config["model"].get("support_tau_start", config["model"].get("support_tau", 0.5))
+    )
     support_tau_final = float(config["model"].get("support_tau_final", support_tau_start))
     support_tau_anneal_steps = int(config["model"].get("support_tau_anneal_steps", 0))
-    cond_loss_weight = float(cond_cfg.get("cond_loss_weight", train_cfg.get("cond_loss_weight", 1.0)))
+    cond_loss_weight = float(
+        cond_cfg.get("cond_loss_weight", train_cfg.get("cond_loss_weight", 1.0))
+    )
     cond_loss_type = str(cond_cfg.get("cond_loss_type", "ce"))
     cond_focal_gamma = float(cond_cfg.get("cond_focal_gamma", 2.0))
 
@@ -303,16 +482,29 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
         for local_class, cond_idx in enumerate(cond_group):
             cond_to_group_local[int(cond_idx)] = (group_idx, local_class)
     log_fields = [
-        "step", "loss", "mse", "cond_ce",
-        "reg_smooth", "reg_gate", "reg_gate_bin", "reg_decorr",
-        "reg_support_sparse", "reg_support_binary", "reg_basis_entropy", "reg_total",
-        "avg_support_prob", "avg_strength", "active_support_per_feature",
-        "time", "rows_per_sec", "max_cuda_mem_mb",
+        "step",
+        "loss",
+        "mse",
+        "cond_ce",
+        "reg_smooth",
+        "reg_gate",
+        "reg_gate_bin",
+        "reg_decorr",
+        "reg_support_sparse",
+        "reg_support_binary",
+        "reg_basis_entropy",
+        "reg_total",
+        "avg_support_prob",
+        "avg_strength",
+        "active_support_per_feature",
+        "time",
+        "rows_per_sec",
+        "max_cuda_mem_mb",
     ]
     logger = CSVLogger(output_dir / "train_log.csv", fieldnames=log_fields)
     save_yaml(config, output_dir / "config.yaml")
-    preprocessor.save(output_dir / "preprocessor.pkl")     # TabularPreprocessor (for eval metrics)
-    ddpm_prep.save(output_dir / "ddpm_preprocessor.pkl")   # TabDDPMPreprocessor (for model)
+    preprocessor.save(output_dir / "preprocessor.pkl")  # TabularPreprocessor (for eval metrics)
+    ddpm_prep.save(output_dir / "ddpm_preprocessor.pkl")  # TabDDPMPreprocessor (for model)
 
     # ---- diagnostics -------------------------------------------------
     diagnostics_every = int(train_cfg.get("log_every", 100))
@@ -320,9 +512,16 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
     with diagnostics_path.open("w", encoding="utf-8") as f_diag:
         f_diag.write(
             f"dataset={config['dataset'].get('name')} seed={seed} steps={steps} "
-            f"batch_size={batch_size} model_variant={config['model'].get('variant', 'fgkan')} "
+            f"batch_size={batch_size} model_variant={normalize_variant(config['model'].get('variant', 'fg'))} "
             f"trainer=ddpm T={int(ddpm_cfg.get('T', 1000))} "
             f"lr={lr} preprocessing_family={config.get('preprocessing_family', 'unknown')}\n"
+        )
+        f_diag.write(
+            f"early_stopping={es_enabled} "
+            f"validation_source={validation_info['validation_source']} "
+            f"fit_train_rows={validation_info['fit_train_rows']} "
+            f"validation_rows={validation_info['validation_rows']} "
+            f"validation_seed={validation_info['validation_seed']}\n"
         )
         if is_fg:
             f_diag.write(
@@ -354,9 +553,13 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
     # ---- training loop -----------------------------------------------
     start_time = time.time()
     total_rows = 0
+    actual_step = 0
+    stopped_early = False
+    best_checkpoint_path = output_dir / "checkpoint_best.pt"
 
     pbar = trange(1, steps + 1, desc="ddpm", ncols=100)
     for step in pbar:
+        actual_step = int(step)
         model.train()
 
         # Sample real batch
@@ -412,35 +615,58 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
 
             # Support tau annealing
             anneal_total = support_tau_anneal_steps if support_tau_anneal_steps > 0 else steps
-            support_tau_t = _linear_tau(step, anneal_total, tau_start=support_tau_start, tau_end=support_tau_final)
+            support_tau_t = _linear_tau(
+                step, anneal_total, tau_start=support_tau_start, tau_end=support_tau_final
+            )
             if hasattr(model.denoiser.decoder, "support_tau"):
                 model.denoiser.decoder.support_tau = support_tau_t
 
             support_probs = aux.get("support_feature")
             # Curriculum learning: shift warmup past the delay period
             reg_step = max(0, step - reg_delay_steps)
-            lambda_gate_t = linear_warmup(reg_step, gate_warmup_steps, lambda_gate_start, lambda_gate_target)
-            lambda_gate_bin_t = linear_warmup(reg_step, gate_warmup_steps, lambda_gate_bin_start, lambda_gate_bin_target)
+            lambda_gate_t = linear_warmup(
+                reg_step, gate_warmup_steps, lambda_gate_start, lambda_gate_target
+            )
+            lambda_gate_bin_t = linear_warmup(
+                reg_step, gate_warmup_steps, lambda_gate_bin_start, lambda_gate_bin_target
+            )
             lambda_support_sparse_t = linear_warmup(
-                reg_step, support_warmup_steps, lambda_support_sparse_start, lambda_support_sparse_target
+                reg_step,
+                support_warmup_steps,
+                lambda_support_sparse_start,
+                lambda_support_sparse_target,
             )
             lambda_support_binary_t = linear_warmup(
-                reg_step, support_warmup_steps, lambda_support_binary_start, lambda_support_binary_target
+                reg_step,
+                support_warmup_steps,
+                lambda_support_binary_start,
+                lambda_support_binary_target,
             )
             lambda_basis_entropy_t = linear_warmup(
-                reg_step, basis_warmup_steps, lambda_basis_entropy_start, lambda_basis_entropy_target
+                reg_step,
+                basis_warmup_steps,
+                lambda_basis_entropy_start,
+                lambda_basis_entropy_target,
             )
             # Smooth / decorr also delayed
-            smooth_eff = (lambda_smooth if supports_smooth else 0.0) if step >= reg_delay_steps else 0.0
+            smooth_eff = (
+                (lambda_smooth if supports_smooth else 0.0) if step >= reg_delay_steps else 0.0
+            )
             decorr_eff = lambda_decorr if step >= reg_delay_steps else 0.0
             reg_total, reg_info = generator_regularization(
                 coeff=model.coeff,
                 basis_mask=model.basis_mask,
-                gate_values=model.gates().detach() if getattr(model.denoiser.decoder, "disable_gate", False) else model.gates(),
+                gate_values=model.gates().detach()
+                if getattr(model.denoiser.decoder, "disable_gate", False)
+                else model.gates(),
                 u=aux["u"],
                 lambda_smooth=smooth_eff,
-                lambda_gate=0.0 if getattr(model.denoiser.decoder, "disable_gate", False) else lambda_gate_t,
-                lambda_gate_bin=0.0 if getattr(model.denoiser.decoder, "disable_gate", False) else lambda_gate_bin_t,
+                lambda_gate=0.0
+                if getattr(model.denoiser.decoder, "disable_gate", False)
+                else lambda_gate_t,
+                lambda_gate_bin=0.0
+                if getattr(model.denoiser.decoder, "disable_gate", False)
+                else lambda_gate_bin_t,
                 lambda_decorr=decorr_eff,
                 support_probs=support_probs,
                 lambda_support_sparse=lambda_support_sparse_t,
@@ -482,9 +708,14 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
             lambda_gate_bin_t = 0.0
             reg_total = torch.zeros((), device=device)
             reg_info = {
-                "reg_smooth": 0.0, "reg_gate": 0.0, "reg_gate_bin": 0.0,
-                "reg_decorr": 0.0, "reg_support_sparse": 0.0,
-                "reg_support_binary": 0.0, "reg_basis_entropy": 0.0, "reg_total": 0.0,
+                "reg_smooth": 0.0,
+                "reg_gate": 0.0,
+                "reg_gate_bin": 0.0,
+                "reg_decorr": 0.0,
+                "reg_support_sparse": 0.0,
+                "reg_support_binary": 0.0,
+                "reg_basis_entropy": 0.0,
+                "reg_total": 0.0,
             }
 
         # Backward
@@ -518,9 +749,19 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
             "reg_support_binary": reg_info.get("reg_support_binary", 0.0),
             "reg_basis_entropy": reg_info.get("reg_basis_entropy", 0.0),
             "reg_total": reg_info["reg_total"],
-            "avg_support_prob": float(support_probs.mean().item()) if support_probs is not None else 0.0,
-            "avg_strength": float(torch.sigmoid(model.denoiser.decoder.strength_logits).mean().item()) if is_fg and hasattr(model.denoiser.decoder, "strength_logits") else 0.0,
-            "active_support_per_feature": float((support_probs > 0.5).float().sum(dim=-1).mean().item()) if support_probs is not None else 0.0,
+            "avg_support_prob": float(support_probs.mean().item())
+            if support_probs is not None
+            else 0.0,
+            "avg_strength": float(
+                torch.sigmoid(model.denoiser.decoder.strength_logits).mean().item()
+            )
+            if is_fg and hasattr(model.denoiser.decoder, "strength_logits")
+            else 0.0,
+            "active_support_per_feature": float(
+                (support_probs > 0.5).float().sum(dim=-1).mean().item()
+            )
+            if support_probs is not None
+            else 0.0,
             "time": elapsed,
             "rows_per_sec": rps,
             "max_cuda_mem_mb": maybe_max_cuda_memory(),
@@ -535,7 +776,9 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
             with torch.no_grad():
                 model.eval()
                 fake = model.sample_ddim(
-                    diag_n, device=device, cond=cond[:diag_n] if cond is not None else None,
+                    diag_n,
+                    device=device,
+                    cond=cond[:diag_n] if cond is not None else None,
                     ddim_steps=20,
                 )
                 model.train()
@@ -590,8 +833,10 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
                         f"basis_dominant_share={basis_mix_stats['basis_dominant_share']:.4f} "
                         f"basis_families={getattr(model.denoiser.decoder, 'basis_family_names', lambda: tuple())()}\n"
                     )
-                diag_cont_cols = getattr(ddpm_prep, "original_continuous_cols", meta.continuous_cols)
-                for col in diag_cont_cols[:min(6, len(diag_cont_cols))]:
+                diag_cont_cols = getattr(
+                    ddpm_prep, "original_continuous_cols", meta.continuous_cols
+                )
+                for col in diag_cont_cols[: min(6, len(diag_cont_cols))]:
                     r_stats = real_cont_stats.get(col)
                     f_stats = fake_cont_stats.get(col)
                     if r_stats and f_stats:
@@ -600,8 +845,12 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
                             f"fake(mean={f_stats['mean']:.3f}, std={f_stats['std']:.3f}, zero={f_stats['zero_rate']:.3f})\n"
                         )
                 if fake_target_dist:
-                    f_diag.write(f"  target_real[{target_col}] {_format_distribution(real_target_dist)}\n")
-                    f_diag.write(f"  target_fake[{target_col}] {_format_distribution(fake_target_dist)}\n")
+                    f_diag.write(
+                        f"  target_real[{target_col}] {_format_distribution(real_target_dist)}\n"
+                    )
+                    f_diag.write(
+                        f"  target_fake[{target_col}] {_format_distribution(fake_target_dist)}\n"
+                    )
                 f_diag.write("\n")
 
         if step % int(train_cfg.get("log_every", 100)) == 0:
@@ -614,8 +863,9 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
 
         # ---- early stopping (validation) -----------------------------
         if es is not None and step >= es_min_steps and step % es_eval_every == 0:
+            assert x_validation is not None and val_sampler is not None
             model.eval()
-            val_bs = min(batch_size, len(x_test))
+            val_bs = min(batch_size, len(x_validation))
             with torch.no_grad():
                 if use_conditioning:
                     v_cond_np, v_cond_idx = val_sampler.sample_condition(val_bs)
@@ -631,42 +881,113 @@ def train_fgddpm(config: Dict, output_dir: Path) -> Dict:
                     _, v_loss_info = ddpm_denoise_loss(v_out["eps_pred"], v_out["eps"])
                     val_mse = v_loss_info["mse"]
             model.train()
-            if es.step(val_mse, step):
+            val_mse_value = (
+                float(val_mse.detach().item())
+                if isinstance(val_mse, torch.Tensor)
+                else float(val_mse)
+            )
+            previous_best = es.best
+            should_stop = es.step(val_mse_value, step)
+            improved = previous_best is None or es.best_step == step
+            if improved:
+                _save_ddpm_checkpoint(
+                    best_checkpoint_path,
+                    step,
+                    model,
+                    optimizer,
+                    ema,
+                    extra={
+                        "config_model": config["model"],
+                        "meta": meta.to_dict(),
+                        "selection": "best_validation",
+                        "best_validation_mse": float(es.best),
+                        **validation_info,
+                    },
+                    actual_step=step,
+                )
+            if should_stop:
+                stopped_early = True
                 with diagnostics_path.open("a", encoding="utf-8") as f_diag:
                     f_diag.write(
-                        f"\n[early_stop] step={step} val_mse={val_mse:.6f} "
+                        f"\n[early_stop] step={step} val_mse={val_mse_value:.6f} "
                         f"best={es.best:.6f}@step={es.best_step} patience={es_patience}\n"
                     )
                 pbar.close()
                 break
 
-        if step % int(train_cfg.get("save_every", 2000)) == 0 and train_cfg.get("save_checkpoint", True):
+        if step % int(train_cfg.get("save_every", 2000)) == 0 and train_cfg.get(
+            "save_checkpoint", True
+        ):
             _save_ddpm_checkpoint(
-                output_dir / "checkpoint_step.pt", step, model, optimizer, ema,
-                extra={"config_model": config["model"], "meta": meta.to_dict()},
+                output_dir / "checkpoint_step.pt",
+                step,
+                model,
+                optimizer,
+                ema,
+                extra={
+                    "config_model": config["model"],
+                    "meta": meta.to_dict(),
+                    **validation_info,
+                },
+                actual_step=step,
             )
 
-    # ---- final checkpoint --------------------------------------------
+    # ---- model selection + final checkpoint -------------------------
     final_elapsed = time.time() - start_time
+    tracked_best_step = int(es.best_step) if es is not None and es.best is not None else None
+    selected_step, selected_from_best = _restore_best_ddpm_checkpoint_if_available(
+        best_checkpoint_path,
+        best_step=tracked_best_step,
+        actual_step=actual_step,
+        model=model,
+        optimizer=optimizer,
+        ema=ema,
+        device=device,
+    )
+
     _save_ddpm_checkpoint(
-        output_dir / "checkpoint.pt", steps, model, optimizer, ema,
+        output_dir / "checkpoint.pt",
+        selected_step,
+        model,
+        optimizer,
+        ema,
         extra={
             "config_model": config["model"],
             "meta": meta.to_dict(),
             "train_wall_clock_sec": final_elapsed,
             "rows_per_sec": total_rows / max(1e-6, final_elapsed),
+            "actual_step": int(actual_step),
+            "selected_step": int(selected_step),
+            "selected_from_best": bool(selected_from_best),
+            "best_step": int(es.best_step) if es is not None and es.best is not None else None,
+            "best_validation_mse": float(es.best)
+            if es is not None and es.best is not None
+            else None,
+            "stopped_early": bool(stopped_early),
+            **validation_info,
             "model_params": count_trainable_params(model.denoiser),
             "effective_basis_count": (
                 int(model.basis_mask.detach().sum().item())
-                if is_fg and model.basis_mask is not None else 0
+                if is_fg and model.basis_mask is not None
+                else 0
             ),
         },
+        actual_step=actual_step,
     )
+    with diagnostics_path.open("a", encoding="utf-8") as f_diag:
+        f_diag.write(
+            f"\n[selection] actual_step={actual_step} selected_step={selected_step} "
+            f"selected_from_best={selected_from_best} stopped_early={stopped_early}\n"
+        )
     logger.close()
 
     return {
         "output_dir": str(output_dir),
         "checkpoint_path": str(output_dir / "checkpoint.pt"),
+        "best_checkpoint_path": str(best_checkpoint_path) if selected_from_best else None,
+        "actual_step": int(actual_step),
+        "selected_step": int(selected_step),
+        "stopped_early": bool(stopped_early),
         "train_wall_clock_sec": final_elapsed,
         "rows_per_sec": total_rows / max(1e-6, final_elapsed),
         "max_cuda_mem_mb": maybe_max_cuda_memory(),

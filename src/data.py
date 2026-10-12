@@ -9,6 +9,8 @@ from sklearn.mixture import BayesianGaussianMixture
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import QuantileTransformer
 
+from .naming import FG_TABDDPM, normalize_model_name
+
 
 @dataclass
 class FeatureSpec:
@@ -36,7 +38,7 @@ class TabularMetadata:
     cont_dim: int
     cat_dim: int
     encoded_dim: int
-    # New fields (optional – None for pre-existing pickled metadata)
+    # Optional fields preserve compatibility with archived pickled metadata.
     feature_specs: Optional[List[FeatureSpec]] = field(default=None)
     n_features: Optional[int] = field(default=None)
     continuous_feature_ids: Optional[List[int]] = field(default=None)
@@ -52,18 +54,26 @@ class TabularMetadata:
         feat_idx = 0
         for ci, col in enumerate(self.continuous_cols):
             enc_idx = self.cont_indices[ci]
-            result.append(FeatureSpec(
-                name=col, kind="continuous",
-                encoded_indices=[enc_idx], output_dim=1,
-                feature_index=feat_idx,
-            ))
+            result.append(
+                FeatureSpec(
+                    name=col,
+                    kind="continuous",
+                    encoded_indices=[enc_idx],
+                    output_dim=1,
+                    feature_index=feat_idx,
+                )
+            )
             feat_idx += 1
         for col, group in zip(self.categorical_cols, self.cat_groups):
-            result.append(FeatureSpec(
-                name=col, kind="categorical",
-                encoded_indices=list(group), output_dim=len(group),
-                feature_index=feat_idx,
-            ))
+            result.append(
+                FeatureSpec(
+                    name=col,
+                    kind="categorical",
+                    encoded_indices=list(group),
+                    output_dim=len(group),
+                    feature_index=feat_idx,
+                )
+            )
             feat_idx += 1
         return result
 
@@ -153,7 +163,9 @@ class TabularPreprocessor:
         auto_drop_redundant_columns: bool = True,
         target_col: Optional[str] = None,
     ) -> None:
-        self.categorical_cols_given = list(categorical_cols) if categorical_cols is not None else None
+        self.categorical_cols_given = (
+            list(categorical_cols) if categorical_cols is not None else None
+        )
         self.continuous_cols_given = list(continuous_cols) if continuous_cols is not None else None
         self.infer_cat_threshold = infer_cat_threshold
         self.continuous_transform = str(continuous_transform).lower()
@@ -177,7 +189,9 @@ class TabularPreprocessor:
         self.auto_discrete_max_unique = int(auto_discrete_max_unique)
         self.auto_discrete_top1_ratio = float(auto_discrete_top1_ratio)
         self.auto_discrete_top5_ratio = float(auto_discrete_top5_ratio)
-        self.zero_inflated_split_cols_given = list(zero_inflated_split_cols) if zero_inflated_split_cols is not None else []
+        self.zero_inflated_split_cols_given = (
+            list(zero_inflated_split_cols) if zero_inflated_split_cols is not None else []
+        )
         self.auto_zero_inflated_split = bool(auto_zero_inflated_split)
         self.auto_zero_split_min_positive_unique = int(auto_zero_split_min_positive_unique)
         self.auto_drop_redundant_columns = bool(auto_drop_redundant_columns)
@@ -314,9 +328,15 @@ class TabularPreprocessor:
         if getattr(self, "metadata", None) is None:
             return
         for col in self.metadata.continuous_cols:
-            self.continuous_fill_values.setdefault(col, float(self.metadata.continuous_min.get(col, 0.0)))
-            self.continuous_train_mins.setdefault(col, float(self.metadata.continuous_min.get(col, 0.0)))
-            self.continuous_train_maxs.setdefault(col, float(self.metadata.continuous_max.get(col, 0.0)))
+            self.continuous_fill_values.setdefault(
+                col, float(self.metadata.continuous_min.get(col, 0.0))
+            )
+            self.continuous_train_mins.setdefault(
+                col, float(self.metadata.continuous_min.get(col, 0.0))
+            )
+            self.continuous_train_maxs.setdefault(
+                col, float(self.metadata.continuous_max.get(col, 0.0))
+            )
             self.continuous_is_constant.setdefault(
                 col,
                 abs(self.continuous_train_maxs[col] - self.continuous_train_mins[col]) < 1e-12,
@@ -372,7 +392,9 @@ class TabularPreprocessor:
         rounded = np.round(values)
         return bool(np.mean(np.abs(values - rounded) <= tol) >= 0.98)
 
-    def _should_auto_categorical_integer_series(self, finite: np.ndarray, unique_count: int) -> bool:
+    def _should_auto_categorical_integer_series(
+        self, finite: np.ndarray, unique_count: int
+    ) -> bool:
         if finite.size == 0:
             return False
         rounded = np.round(finite).astype(np.int64, copy=False)
@@ -400,18 +422,31 @@ class TabularPreprocessor:
         cont_cols: List[str] = []
         for col in df.columns:
             s = df[col]
-            if any(mapping.get("value_col") == col for mapping in self.zero_inflated_split_map.values()):
+            if any(
+                mapping.get("value_col") == col for mapping in self.zero_inflated_split_map.values()
+            ):
                 cont_cols.append(col)
                 continue
-            if pd.api.types.is_bool_dtype(s) or pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s) or pd.api.types.is_categorical_dtype(s):
+            if (
+                pd.api.types.is_bool_dtype(s)
+                or pd.api.types.is_object_dtype(s)
+                or pd.api.types.is_string_dtype(s)
+                or pd.api.types.is_categorical_dtype(s)
+            ):
                 cat_cols.append(col)
                 continue
             numeric = pd.to_numeric(s, errors="coerce")
-            finite = numeric[np.isfinite(numeric.to_numpy(np.float64, copy=False))].to_numpy(np.float64, copy=False)
+            finite = numeric[np.isfinite(numeric.to_numpy(np.float64, copy=False))].to_numpy(
+                np.float64, copy=False
+            )
             unique_count = int(s.nunique(dropna=True))
-            if pd.api.types.is_integer_dtype(s) and self._should_auto_categorical_integer_series(finite, unique_count):
+            if pd.api.types.is_integer_dtype(s) and self._should_auto_categorical_integer_series(
+                finite, unique_count
+            ):
                 cat_cols.append(col)
-            elif self._is_integer_like_values(finite) and self._should_auto_categorical_integer_series(finite, unique_count):
+            elif self._is_integer_like_values(
+                finite
+            ) and self._should_auto_categorical_integer_series(finite, unique_count):
                 cat_cols.append(col)
             else:
                 cont_cols.append(col)
@@ -421,7 +456,12 @@ class TabularPreprocessor:
         cols: List[str] = []
         for col in df.columns:
             s = df[col]
-            if pd.api.types.is_bool_dtype(s) or pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s) or pd.api.types.is_categorical_dtype(s):
+            if (
+                pd.api.types.is_bool_dtype(s)
+                or pd.api.types.is_object_dtype(s)
+                or pd.api.types.is_string_dtype(s)
+                or pd.api.types.is_categorical_dtype(s)
+            ):
                 continue
             numeric = pd.to_numeric(s, errors="coerce")
             vals = numeric.to_numpy(np.float64, copy=False)
@@ -442,7 +482,9 @@ class TabularPreprocessor:
 
     def _resolved_zero_inflated_split_cols(self, df: pd.DataFrame) -> List[str]:
         explicit = [col for col in self.zero_inflated_split_cols_given if col in df.columns]
-        auto_cols = self._auto_detect_zero_inflated_split_cols(df) if self.auto_zero_inflated_split else []
+        auto_cols = (
+            self._auto_detect_zero_inflated_split_cols(df) if self.auto_zero_inflated_split else []
+        )
         return self._unique_preserve(explicit + auto_cols)
 
     def _source_preference(self, df: pd.DataFrame, source_col: str) -> Tuple:
@@ -464,7 +506,9 @@ class TabularPreprocessor:
             source_col,
         )
 
-    def _deterministic_mapping(self, df: pd.DataFrame, source_col: str, target_col: str) -> Optional[Dict[Any, Any]]:
+    def _deterministic_mapping(
+        self, df: pd.DataFrame, source_col: str, target_col: str
+    ) -> Optional[Dict[Any, Any]]:
         """Return {src_val -> tgt_val} iff source_col uniquely determines target_col, else None.
 
         Uses dtype-aware fast paths to avoid slow object-dtype factorization on
@@ -475,17 +519,17 @@ class TabularPreprocessor:
         def _to_codes(series: pd.Series):
             """Return (int codes array, uniques array) via the fastest available path."""
             try:
-                arr = series.to_numpy()          # keep native dtype; works for non-nullable int/float
+                arr = series.to_numpy()  # keep native dtype; works for non-nullable int/float
             except Exception:
                 arr = series.to_numpy(dtype=object)
 
             kind = arr.dtype.kind
-            if kind in ('i', 'u', 'b'):
+            if kind in ("i", "u", "b"):
                 # Integer / bool — no NaN possible; np.unique is O(n log n) in pure C,
                 # orders of magnitude faster than pd.factorize on object arrays.
                 uniques, codes = np.unique(arr, return_inverse=True)
                 return codes, uniques
-            elif kind == 'f':
+            elif kind == "f":
                 nan_mask = ~np.isfinite(arr)
                 if nan_mask.any():
                     obj = arr.astype(object)
@@ -534,7 +578,9 @@ class TabularPreprocessor:
             mapping[src_uniques[i]] = _NAN if is_nan else tv
         return mapping
 
-    def _resolve_redundant_pair(self, df: pd.DataFrame, col_a: str, col_b: str) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    def _resolve_redundant_pair(
+        self, df: pd.DataFrame, col_a: str, col_b: str
+    ) -> Optional[Tuple[str, str, Dict[str, Any]]]:
         options: List[Tuple[Tuple, str, str, Dict[str, Any]]] = []
         map_ab = self._deterministic_mapping(df, col_a, col_b)
         if map_ab is not None and col_b != self.target_col:
@@ -599,10 +645,15 @@ class TabularPreprocessor:
                 if resolved is None:
                     continue
                 source_col, target_col, mapping = resolved
-                default_value = original_df[target_col].astype(object).where(
-                    original_df[target_col].notna(),
-                    "__NAN__",
-                ).mode(dropna=False)
+                default_value = (
+                    original_df[target_col]
+                    .astype(object)
+                    .where(
+                        original_df[target_col].notna(),
+                        "__NAN__",
+                    )
+                    .mode(dropna=False)
+                )
                 default_item = default_value.iloc[0] if not default_value.empty else "__NAN__"
                 self.redundant_restore_map[target_col] = {
                     "source_col": source_col,
@@ -634,7 +685,9 @@ class TabularPreprocessor:
             raise ValueError(f"Columns appear in both continuous and categorical: {overlap}")
 
         cat_cols = self._drop_redundant_categorical_columns(df, cat_cols)
-        original_cont_cols = self._unique_preserve([self._original_name_from_working(col) for col in cont_cols])
+        original_cont_cols = self._unique_preserve(
+            [self._original_name_from_working(col) for col in cont_cols]
+        )
 
         cont_min: Dict[str, float] = {}
         cont_max: Dict[str, float] = {}
@@ -681,7 +734,9 @@ class TabularPreprocessor:
             self.continuous_train_maxs[col] = vmax
             self.continuous_zero_ratios[col] = float(np.mean(finite == 0.0))
             positive = finite[finite > 0.0]
-            self.continuous_min_positive[col] = float(np.min(positive)) if positive.size > 0 else None
+            self.continuous_min_positive[col] = (
+                float(np.min(positive)) if positive.size > 0 else None
+            )
             self.continuous_is_integer[col] = self._is_integer_like_values(finite)
 
             unique_count = int(np.unique(filled).size)
@@ -690,7 +745,9 @@ class TabularPreprocessor:
             method = self.continuous_method_overrides.get(col, self.continuous_transform)
             if method == "auto":
                 method = "quantile"
-            is_zero_split_value_col = any(mapping.get("value_col") == col for mapping in self.zero_inflated_split_map.values())
+            is_zero_split_value_col = any(
+                mapping.get("value_col") == col for mapping in self.zero_inflated_split_map.values()
+            )
             if is_zero_split_value_col and method != "gmm":
                 method = "gmm"
             if method not in {"minmax", "quantile", "gmm"}:
@@ -708,7 +765,9 @@ class TabularPreprocessor:
 
             if method == "gmm":
                 self._fit_gmm_for_column(col, transformed)
-                encoded, component_labels = self._encode_gmm_column(col, pd.Series(filled, index=working_df.index))
+                encoded, component_labels = self._encode_gmm_column(
+                    col, pd.Series(filled, index=working_df.index)
+                )
                 self.continuous_space_mins[col] = float(np.min(encoded))
                 self.continuous_space_maxs[col] = float(np.max(encoded))
                 component_col = self.continuous_gmm_component_cols[col]
@@ -743,9 +802,12 @@ class TabularPreprocessor:
 
         self.original_continuous_cols = original_cont_cols
         original_cat = self._unique_preserve(
-            [self._original_name_from_working(col) for col in cat_cols] + list(self.redundant_restore_map.keys())
+            [self._original_name_from_working(col) for col in cat_cols]
+            + list(self.redundant_restore_map.keys())
         )
-        self.original_categorical_cols = [col for col in original_cat if col not in set(self.original_continuous_cols)]
+        self.original_categorical_cols = [
+            col for col in original_cat if col not in set(self.original_continuous_cols)
+        ]
 
         cat_values_str: Dict[str, List[str]] = {}
         for col in cat_cols:
@@ -791,19 +853,27 @@ class TabularPreprocessor:
         feat_idx = 0
         for ci, col in enumerate(cont_cols):
             enc_idx = cont_indices[ci]
-            feature_specs_list.append(FeatureSpec(
-                name=col, kind="continuous",
-                encoded_indices=[enc_idx], output_dim=1,
-                feature_index=feat_idx,
-            ))
+            feature_specs_list.append(
+                FeatureSpec(
+                    name=col,
+                    kind="continuous",
+                    encoded_indices=[enc_idx],
+                    output_dim=1,
+                    feature_index=feat_idx,
+                )
+            )
             feat_idx += 1
         categorical_feature_ids_list: List[int] = []
         for col, group in zip(cat_cols, cat_groups):
-            feature_specs_list.append(FeatureSpec(
-                name=col, kind="categorical",
-                encoded_indices=list(group), output_dim=len(group),
-                feature_index=feat_idx,
-            ))
+            feature_specs_list.append(
+                FeatureSpec(
+                    name=col,
+                    kind="categorical",
+                    encoded_indices=list(group),
+                    output_dim=len(group),
+                    feature_index=feat_idx,
+                )
+            )
             categorical_feature_ids_list.append(feat_idx)
             feat_idx += 1
         n_features = len(feature_specs_list)
@@ -836,7 +906,11 @@ class TabularPreprocessor:
         if fitting:
             self.zero_inflated_split_cols_active = self._resolved_zero_inflated_split_cols(df)
             self.zero_inflated_split_map = {}
-        split_cols = self.zero_inflated_split_cols_active if fitting else self.zero_inflated_split_cols_active
+        split_cols = (
+            self.zero_inflated_split_cols_active
+            if fitting
+            else self.zero_inflated_split_cols_active
+        )
         for col in split_cols:
             is_zero_col = f"{col}__is_zero"
             value_col = f"{col}__value"
@@ -847,7 +921,6 @@ class TabularPreprocessor:
                 # encoding doesn't crash with a KeyError.
                 if value_col in working.columns or is_zero_col in working.columns:
                     continue
-                n = len(working)
                 working[is_zero_col] = "1"
                 working[value_col] = np.nan
                 if fitting:
@@ -940,7 +1013,9 @@ class TabularPreprocessor:
         model = self.continuous_gmm_models[col]
         active = self.continuous_gmm_active_components[col]
         component_col = self.continuous_gmm_component_cols[col]
-        labels = self.continuous_gmm_component_labels.get(component_col, [str(idx) for idx in active])
+        labels = self.continuous_gmm_component_labels.get(
+            component_col, [str(idx) for idx in active]
+        )
 
         probs = model.predict_proba(transformed.reshape(-1, 1))[:, active]
         probs_sum = probs.sum(axis=1, keepdims=True)
@@ -950,7 +1025,9 @@ class TabularPreprocessor:
 
         means = model.means_.reshape(-1)
         stds = self._gmm_stds(model)
-        normalized = (transformed - means[component_ids]) / (self.gmm_std_scale * stds[component_ids])
+        normalized = (transformed - means[component_ids]) / (
+            self.gmm_std_scale * stds[component_ids]
+        )
         normalized = np.clip(normalized, -0.99, 0.99).astype(np.float32).reshape(-1, 1)
         component_labels = np.asarray([labels[int(i)] for i in local_choice], dtype=object)
         return normalized, component_labels
@@ -986,7 +1063,11 @@ class TabularPreprocessor:
 
         transformed = self._apply_continuous_forward_transform(col, vals)
         if method == "quantile" and col in self.continuous_scalers:
-            scaled = self.continuous_scalers[col].transform(transformed.reshape(-1, 1)).astype(np.float32)
+            scaled = (
+                self.continuous_scalers[col]
+                .transform(transformed.reshape(-1, 1))
+                .astype(np.float32)
+            )
             return np.clip(scaled, -5.0, 5.0).astype(np.float32)
 
         vmin = self.continuous_space_mins[col]
@@ -1015,8 +1096,12 @@ class TabularPreprocessor:
             model = self.continuous_gmm_models[col]
             active = self.continuous_gmm_active_components[col]
             component_col = self.continuous_gmm_component_cols[col]
-            labels = self.continuous_gmm_component_labels.get(component_col, [str(idx) for idx in active])
-            label_map = {str(label): int(component_idx) for label, component_idx in zip(labels, active)}
+            labels = self.continuous_gmm_component_labels.get(
+                component_col, [str(idx) for idx in active]
+            )
+            label_map = {
+                str(label): int(component_idx) for label, component_idx in zip(labels, active)
+            }
             default_component = int(active[0]) if active else 0
             if component_labels is None:
                 component_ids = np.full(vals.shape[0], default_component, dtype=np.int64)
@@ -1028,7 +1113,9 @@ class TabularPreprocessor:
             means = model.means_.reshape(-1)
             stds = self._gmm_stds(model)
             normalized = np.clip(vals.reshape(-1), -0.99, 0.99)
-            transformed = normalized * self.gmm_std_scale * stds[component_ids] + means[component_ids]
+            transformed = (
+                normalized * self.gmm_std_scale * stds[component_ids] + means[component_ids]
+            )
         elif method == "quantile" and col in self.continuous_scalers:
             normal_vals = np.clip(vals, -5.0, 5.0)
             transformed = self.continuous_scalers[col].inverse_transform(normal_vals).reshape(-1)
@@ -1044,11 +1131,17 @@ class TabularPreprocessor:
                 transformed = vmin + (scaled - low) * (vmax - vmin) / (high - low)
 
         restored = self._apply_continuous_inverse_transform(col, transformed)
-        restored = np.clip(restored, self.continuous_train_mins[col], self.continuous_train_maxs[col])
+        restored = np.clip(
+            restored, self.continuous_train_mins[col], self.continuous_train_maxs[col]
+        )
         if self.zero_inflation_snap:
             zero_ratio = self.continuous_zero_ratios.get(col, 0.0)
             min_positive = self.continuous_min_positive.get(col)
-            if zero_ratio >= self.zero_inflation_threshold and min_positive is not None and min_positive > 0.0:
+            if (
+                zero_ratio >= self.zero_inflation_threshold
+                and min_positive is not None
+                and min_positive > 0.0
+            ):
                 snap_threshold = self.zero_snap_factor * float(min_positive)
                 restored = np.where(restored < snap_threshold, 0.0, restored)
         if self.continuous_is_integer.get(col, False):
@@ -1076,7 +1169,13 @@ class TabularPreprocessor:
             if col in gmm_component_values:
                 vals = [str(v) for v in gmm_component_values[col].tolist()]
             else:
-                vals = working_df[col].astype(object).where(working_df[col].notna(), "__NAN__").map(lambda x: str(x)).tolist()
+                vals = (
+                    working_df[col]
+                    .astype(object)
+                    .where(working_df[col].notna(), "__NAN__")
+                    .map(lambda x: str(x))
+                    .tolist()
+                )
             onehot = np.zeros((n, len(raw_values)), dtype=np.float32)
             for i, v in enumerate(vals):
                 j = raw_to_idx.get(v, 0)
@@ -1090,7 +1189,9 @@ class TabularPreprocessor:
     def inverse_transform(self, x: np.ndarray) -> pd.DataFrame:
         meta = self._check_fitted()
         if x.ndim != 2 or x.shape[1] != meta.encoded_dim:
-            raise ValueError(f"Encoded array shape mismatch: got {x.shape}, expected (*, {meta.encoded_dim})")
+            raise ValueError(
+                f"Encoded array shape mismatch: got {x.shape}, expected (*, {meta.encoded_dim})"
+            )
         data: Dict[str, List] = {}
         decoded_cats: Dict[str, List[Any]] = {}
 
@@ -1104,7 +1205,9 @@ class TabularPreprocessor:
             component_labels = None
             if self.continuous_methods.get(col) == "gmm":
                 component_labels = decoded_cats.get(self.continuous_gmm_component_cols.get(col, ""))
-            val = self.inverse_transform_continuous_array(col, x[:, idx], component_labels=component_labels)
+            val = self.inverse_transform_continuous_array(
+                col, x[:, idx], component_labels=component_labels
+            )
             data[col] = val.tolist()
 
         data.update(decoded_cats)
@@ -1126,13 +1229,21 @@ class TabularPreprocessor:
                     zero_mask = zero_num.fillna(0.0).to_numpy() >= 0.5
                 else:
                     zero_mask = zero_raw.astype(str).isin(["1", "true", "True"]).to_numpy()
-                val = pd.to_numeric(working_df[mapping["value_col"]], errors="coerce").fillna(0.0).to_numpy(np.float64)
+                val = (
+                    pd.to_numeric(working_df[mapping["value_col"]], errors="coerce")
+                    .fillna(0.0)
+                    .to_numpy(np.float64)
+                )
                 restored = np.where(zero_mask, 0.0, val)
                 out[col] = restored.tolist()
             elif col in self.redundant_restore_map:
                 restore_info = self.redundant_restore_map[col]
                 source_col = restore_info["source_col"]
-                source_series = working_df[source_col] if source_col in working_df.columns else pd.Series(out[source_col])
+                source_series = (
+                    working_df[source_col]
+                    if source_col in working_df.columns
+                    else pd.Series(out[source_col])
+                )
                 source_keys = self._series_to_key_series(source_series).tolist()
                 default_value = restore_info.get("default_value", "__NAN__")
                 restored = [restore_info["mapping"].get(key, default_value) for key in source_keys]
@@ -1180,13 +1291,17 @@ class ConditionalSampler:
         self.cont_dim = self.meta.cont_dim
         self.per_sample_condition = bool(per_sample_condition)
         self.group_sampling = str(group_sampling).lower()
-        self.category_sampling = self._normalize_sampling_name(category_sampling, default="empirical")
+        self.category_sampling = self._normalize_sampling_name(
+            category_sampling, default="empirical"
+        )
         self.row_indices_by_cond: List[np.ndarray] = []
         for cond_idx in range(self.cat_dim):
             encoded_idx = self.cont_dim + cond_idx
             rows = np.where(encoded_train[:, encoded_idx] > 0.5)[0]
             self.row_indices_by_cond.append(rows)
-        allowed = set(allowed_columns) if allowed_columns is not None else set(self.meta.categorical_cols)
+        allowed = (
+            set(allowed_columns) if allowed_columns is not None else set(self.meta.categorical_cols)
+        )
         excluded = set(excluded_columns or [])
         self.active_group_indices = [
             group_idx
@@ -1198,13 +1313,19 @@ class ConditionalSampler:
         if self.category_sampling not in {"uniform", "empirical", "log_frequency"}:
             raise ValueError(f"Unsupported category_sampling='{category_sampling}'")
         if self.active_group_indices:
-            self.group_probs = np.full(len(self.active_group_indices), 1.0 / len(self.active_group_indices), dtype=np.float64)
+            self.group_probs = np.full(
+                len(self.active_group_indices),
+                1.0 / len(self.active_group_indices),
+                dtype=np.float64,
+            )
         else:
             self.group_probs = np.zeros(0, dtype=np.float64)
         self.category_probs_by_group: Dict[int, np.ndarray] = {}
         for group_idx in self.active_group_indices:
             group_indices = self.meta.cond_groups[group_idx]
-            counts = np.array([len(self.row_indices_by_cond[idx]) for idx in group_indices], dtype=np.float64)
+            counts = np.array(
+                [len(self.row_indices_by_cond[idx]) for idx in group_indices], dtype=np.float64
+            )
             if self.category_sampling == "uniform":
                 probs = np.ones_like(counts, dtype=np.float64)
             elif self.category_sampling == "log_frequency":
@@ -1229,19 +1350,25 @@ class ConditionalSampler:
         }
         return aliases.get(name, default)
 
-    def sample_condition(self, batch_size: int) -> Tuple[Optional[np.ndarray], Optional[Union[int, np.ndarray]]]:
+    def sample_condition(
+        self, batch_size: int
+    ) -> Tuple[Optional[np.ndarray], Optional[Union[int, np.ndarray]]]:
         if self.cat_dim == 0 or len(self.active_group_indices) == 0:
             return None, None
         if not self.per_sample_condition:
             group_local = int(self.rng.choice(len(self.active_group_indices), p=self.group_probs))
             group_idx = self.active_group_indices[group_local]
             group_indices = np.asarray(self.meta.cond_groups[group_idx], dtype=np.int64)
-            cond_idx = int(self.rng.choice(group_indices, p=self.category_probs_by_group[group_idx]))
+            cond_idx = int(
+                self.rng.choice(group_indices, p=self.category_probs_by_group[group_idx])
+            )
             c = np.zeros((batch_size, self.cat_dim), dtype=np.float32)
             c[:, cond_idx] = 1.0
             return c, cond_idx
 
-        group_choice_local = self.rng.choice(len(self.active_group_indices), size=batch_size, p=self.group_probs)
+        group_choice_local = self.rng.choice(
+            len(self.active_group_indices), size=batch_size, p=self.group_probs
+        )
         cond_idx = np.empty(batch_size, dtype=np.int64)
         for local_group in np.unique(group_choice_local):
             row_mask = group_choice_local == local_group
@@ -1256,7 +1383,9 @@ class ConditionalSampler:
         c[np.arange(batch_size), cond_idx] = 1.0
         return c, cond_idx
 
-    def sample_real(self, batch_size: int, cond_idx: Optional[Union[int, np.ndarray]] = None) -> np.ndarray:
+    def sample_real(
+        self, batch_size: int, cond_idx: Optional[Union[int, np.ndarray]] = None
+    ) -> np.ndarray:
         n = self.encoded_train.shape[0]
         if cond_idx is None or self.cat_dim == 0:
             idx = self.rng.integers(0, n, size=batch_size)
@@ -1273,7 +1402,9 @@ class ConditionalSampler:
 
         cond_arr = np.asarray(cond_idx, dtype=np.int64).reshape(-1)
         if cond_arr.shape[0] != batch_size:
-            raise ValueError(f"Condition index array has length {cond_arr.shape[0]}, expected {batch_size}")
+            raise ValueError(
+                f"Condition index array has length {cond_arr.shape[0]}, expected {batch_size}"
+            )
         sampled_idx = np.empty(batch_size, dtype=np.int64)
         for cond_value in np.unique(cond_arr):
             row_mask = cond_arr == int(cond_value)
@@ -1303,7 +1434,9 @@ def build_condition_sampler(
     excluded_columns: List[str] = []
     if bool(cfg.get("exclude_target_from_conditioning", True)) and target_col:
         excluded_columns.append(str(target_col))
-    excluded_columns.extend(list((getattr(preprocessor, "continuous_gmm_component_cols", {}) or {}).values()))
+    excluded_columns.extend(
+        list((getattr(preprocessor, "continuous_gmm_component_cols", {}) or {}).values())
+    )
     if mode_name == "eval":
         group_sampling = str(cfg.get("eval_group_sampling", cfg.get("group_sampling", "uniform")))
         category_sampling = str(cfg.get("eval_category_sampling", "empirical"))
@@ -1376,7 +1509,9 @@ def load_dataset(
     if target_col is not None and target_col in df.columns and df[target_col].nunique() <= 20:
         stratify = df[target_col]
 
-    train_df, test_df = train_test_split(df, test_size=test_size, random_state=seed, stratify=stratify)
+    train_df, test_df = train_test_split(
+        df, test_size=test_size, random_state=seed, stratify=stratify
+    )
     train_df = train_df.reset_index(drop=True)
     test_df = test_df.reset_index(drop=True)
 
@@ -1403,7 +1538,9 @@ def load_dataset(
         auto_discrete_top5_ratio=float(prep_cfg.get("auto_discrete_top5_ratio", 0.5)),
         zero_inflated_split_cols=list(prep_cfg.get("zero_inflated_split_cols", []) or []),
         auto_zero_inflated_split=bool(prep_cfg.get("auto_zero_inflated_split", True)),
-        auto_zero_split_min_positive_unique=int(prep_cfg.get("auto_zero_split_min_positive_unique", 16)),
+        auto_zero_split_min_positive_unique=int(
+            prep_cfg.get("auto_zero_split_min_positive_unique", 16)
+        ),
         auto_drop_redundant_columns=bool(prep_cfg.get("auto_drop_redundant_columns", True)),
         target_col=target_col,
     ).fit(train_df)
@@ -1427,48 +1564,32 @@ def load_dataset(
 #  Family-aware preprocessing routing                                 #
 # ------------------------------------------------------------------ #
 #
-# The family system controls the *TabularPreprocessor* configuration for
-# **internal** models (models trained on encoded x_train in our pipeline).
-#
-# External baselines (e.g. CTGAN via SDV) call ``synthesizer.fit(train_df)``
-# directly on the raw DataFrame with their **own** internal preprocessing
-# (mode-specific normalization, etc.).  Our preprocessor is only used for
-# evaluation metrics on those baselines, so family preprocessing overrides
-# are irrelevant and intentionally skipped for the ``"external"`` family.
-#
-# Consequence: "FGKAN-GAN uses the same preprocessing as CTGAN" is NOT true
-# and never can be — they run entirely different data pipelines.  The family
-# system only guarantees that all *internal* models in the same family share
-# identical TabularPreprocessor settings.
+# Training and evaluation may use different encoders.  CTGAN and FG-CTGAN
+# share the CTGAN training transformer; this family routing configures the
+# companion TabularPreprocessor used for evaluation metadata and metrics.
 
-FGKAN_TABDDPM = "fgkan-TabDDPM"
+# Compatibility constant for scripts from pre-FG releases.
+FGKAN_TABDDPM = FG_TABDDPM
 
 
 def canonical_model_name(model_name: str) -> str:
-    key = str(model_name).strip()
-    lowered = key.lower()
-    legacy_key = "fgkan" + "_ddpm"
-    if lowered in {"fgkan-tabddpm", "fgkantabddpm", legacy_key}:
-        return FGKAN_TABDDPM
-    return lowered
+    return normalize_model_name(model_name)
 
 
 MODEL_PREPROCESSING_FAMILIES: Dict[str, str] = {
     # CTGAN family (native pipeline): CTGAN's own DataTransformer handles
     # data encoding internally.  Our TabularPreprocessor is eval-only.
-    "ctgan":        "external",
-    "fgkan_ctgan":  "external",
-    # Internal FG/MLP models — advanced encoding (auto-transform, GMM,
-    # zero-inflation splitting, redundant-column dropping).
+    "ctgan": "external",
+    "fg_ctgan": "external",
     # TVAE family: training uses CTGAN's DataTransformer; our TabularPreprocessor
     # is only used for evaluation metadata / discrete-column inference.
-    "fgkan_tvae": "tvae_shared",
-    "tvae":      "tvae_shared",
+    "fg_tvae": "tvae_shared",
+    "tvae": "tvae_shared",
     # Internal DDPM models — use dedicated TabDDPMPreprocessor for training.
     # The companion TabularPreprocessor uses the internal_ddpm defaults for
     # evaluation metadata and metric computation.
-    FGKAN_TABDDPM: "internal_ddpm",
-    "tabddpm":    "internal_ddpm",
+    FG_TABDDPM: "internal_ddpm",
+    "tabddpm": "internal_ddpm",
 }
 
 _ADVANCED_PREPROCESSING: Dict[str, Any] = {
@@ -1503,10 +1624,8 @@ FAMILY_PREPROCESSING_DEFAULTS: Dict[str, Dict[str, Any]] = {
     # Internal DDPM: TabDDPM-style standard encoding.
     # Quantile-normal continuous transform, no zero-inflation splitting,
     # no redundant column dropping, no auto-discrete.
-    # NOTE: This is an *approximation* of the original TabDDPM paper
-    # preprocessing.  We reuse TabularPreprocessor configured for quantile-
-    # normal rather than a standalone paper-faithful DDPM preprocessor module.
-    # The guarantee is: tabddpm and fgkan-TabDDPM see *identical* encoded data.
+    # These settings apply to evaluation metadata, not the dedicated
+    # TabDDPMPreprocessor shared by TabDDPM and FG-TabDDPM during training.
     "internal_ddpm": {
         "continuous_transform": "quantile",
         "quantile_output_distribution": "normal",

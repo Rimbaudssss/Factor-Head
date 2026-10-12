@@ -1,0 +1,18 @@
+FG
+Copyright 2026 FG contributors
+
+Original FG contributions are licensed under the Apache License, Version 2.0.
+The project license does not supersede the applicable licenses or copyright
+notices of third-party code, adapted portions, dependencies, or datasets.
+
+CTGAN and TVAE adaptations occur in src/ctgan_core.py, src/train_ctgan.py,
+and src/tvae_official.py. Their historical upstream source version remains
+to be verified. The tested CTGAN dependency is version 0.12.1 (BUSL-1.1).
+See THIRD_PARTY_NOTICES.md and licenses/CTGAN_LICENSE.
+
+The mixed diffusion implementation in src/mixed_diffusion.py follows
+yandex-research/tab-ddpm, Copyright (c) 2022 Akim Kotelnikov (MIT).
+The upstream implementation also credits OpenAI guided-diffusion,
+Copyright (c) 2021 OpenAI (MIT), and ehoogeboom/multinomial_diffusion.
+Their applicable terms are not superseded by the FG license.
+See THIRD_PARTY_NOTICES.md and the complete notices in licenses/.

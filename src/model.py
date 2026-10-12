@@ -1,8 +1,7 @@
-"""FGKAN-Tab model definitions.
+"""FG tabular generator and discriminator definitions.
 
-This module re-exports the FG decoder classes from :mod:`fg_core` under
-their legacy GAN-centric names for backward compatibility, and provides
-the GAN discriminator and convenience builder functions.
+This module exposes FG decoder classes from :mod:`fg_core` and provides
+the GAN discriminator and configuration-driven builders.
 """
 
 from __future__ import annotations
@@ -12,21 +11,19 @@ from typing import Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch.nn.utils import spectral_norm
 
-# Re-export FG core classes under legacy names for backward compatibility.
+# Expose the common GAN interface for structured FG decoders.
 from .fg_core import (
     FGDecoderBase as BaseFGTabGenerator,
-    FGKANDecoder as FGKANTabGenerator,
+    FGDecoder as FGTabGenerator,
     build_decoder_from_config,
-    build_mlp,
 )
-from .fg_core import FGDecoderBase, FGKANDecoder
+from .fg_core import FGDecoder
 
 
-class FGKANTabDiscriminator(nn.Module):
-    """Shared discriminator used by FGKAN."""
+class FGTabDiscriminator(nn.Module):
+    """Shared discriminator used by FG."""
 
     def __init__(
         self,
@@ -72,17 +69,21 @@ class FGKANTabDiscriminator(nn.Module):
         return self.net(x).squeeze(1)
 
 
-def build_generator_from_config(config: Dict, preprocessor, device: torch.device) -> BaseFGTabGenerator:
+def build_generator_from_config(
+    config: Dict, preprocessor, device: torch.device
+) -> BaseFGTabGenerator:
     """Build the internal generator variant selected in the config."""
     return build_decoder_from_config(config, preprocessor, device=device)
 
 
-def build_discriminator_from_config(config: Dict, preprocessor, device: torch.device) -> FGKANTabDiscriminator:
+def build_discriminator_from_config(
+    config: Dict, preprocessor, device: torch.device
+) -> FGTabDiscriminator:
     """Build the shared discriminator for internal FG variants."""
     meta = preprocessor.metadata
     assert meta is not None
     mcfg = config["model"]
-    disc = FGKANTabDiscriminator(
+    disc = FGTabDiscriminator(
         d_in=meta.encoded_dim,
         cond_dim=meta.cat_dim,
         hidden=int(mcfg.get("d_hidden", 256)),
@@ -93,16 +94,24 @@ def build_discriminator_from_config(config: Dict, preprocessor, device: torch.de
     return disc.to(device)
 
 
-def build_models_from_config(config: Dict, preprocessor, device: torch.device) -> Tuple[BaseFGTabGenerator, FGKANTabDiscriminator]:
+def build_models_from_config(
+    config: Dict, preprocessor, device: torch.device
+) -> Tuple[BaseFGTabGenerator, FGTabDiscriminator]:
     """Build the internal generator/discriminator pair."""
     gen = build_generator_from_config(config, preprocessor, device=device)
     disc = build_discriminator_from_config(config, preprocessor, device=device)
     return gen, disc
 
 
+# Backward-compatible symbols for archived imports and pickled models.
+FGKANDecoder = FGDecoder
+FGKANTabGenerator = FGTabGenerator
+FGKANTabDiscriminator = FGTabDiscriminator
+
+
 if __name__ == "__main__":
     torch.manual_seed(0)
-    for variant in ["fgkan"]:
+    for variant in ["fg"]:
         config = {
             "model": {
                 "variant": variant,
@@ -128,10 +137,7 @@ if __name__ == "__main__":
 
             @staticmethod
             def get_feature_specs():
-                specs = [
-                    SimpleNamespace(name=f"cont_{i}", output_dim=1)
-                    for i in range(6)
-                ]
+                specs = [SimpleNamespace(name=f"cont_{i}", output_dim=1) for i in range(6)]
                 specs.extend(
                     [
                         SimpleNamespace(name="cat_a", output_dim=5),

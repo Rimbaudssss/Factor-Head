@@ -1,8 +1,6 @@
 """Compatibility wrapper for the shared TVAE-family trainer.
 
-The repository now uses a single VAE training path in ``src.train_tvae`` for
-both the plain ``tvae`` baseline and FG variants such as ``fgkan_tvae``.
-This file remains only so older imports do not break.
+Re-exports the TVAE-family trainer for archived experiment imports.
 """
 
 from __future__ import annotations

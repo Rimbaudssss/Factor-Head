@@ -1,3 +1,5 @@
+"""Download public benchmark datasets and apply deterministic schema cleaning."""
+
 import argparse
 import io
 import os
@@ -118,9 +120,7 @@ def _fetch_ucirepo_frame(dataset_id: int) -> pd.DataFrame:
 
 def _bank_marketing(force: bool = False) -> Path:
     """Bank Marketing (bank-additional-full.csv): 41,188 rows, 20 inputs, binary target 'y'."""
-    data = _download_bytes(
-        "https://archive.ics.uci.edu/static/public/222/bank+marketing.zip"
-    )
+    data = _download_bytes("https://archive.ics.uci.edu/static/public/222/bank+marketing.zip")
     outer = zipfile.ZipFile(io.BytesIO(data))
     inner = zipfile.ZipFile(io.BytesIO(outer.read("bank-additional.zip")))
     with inner.open("bank-additional/bank-additional-full.csv") as f:
@@ -132,7 +132,9 @@ def _bank_marketing(force: bool = False) -> Path:
 def _default_credit_card_clients(force: bool = False) -> Path:
     df = _fetch_ucirepo_frame(dataset_id=350)
     if "Y" not in df.columns:
-        raise ValueError("Unexpected Default Credit Card Clients schema: missing target column 'Y'.")
+        raise ValueError(
+            "Unexpected Default Credit Card Clients schema: missing target column 'Y'."
+        )
     df = df.rename(columns={"Y": "default_payment_next_month"})
     return _save_processed(df, DATA_DIR / DATASET_SPECS["default_credit_card_clients"]["output"])
 
@@ -217,6 +219,7 @@ def _oulad(force: bool = False) -> Path:
     """Open University Learning Analytics Dataset - binary classification."""
     try:
         import kagglehub
+
         path = kagglehub.dataset_download("anlgrbz/student-demographics-online-education-dataoulad")
     except ImportError as e:
         raise ImportError("kagglehub is required. Run: pip install kagglehub") from e
@@ -225,17 +228,27 @@ def _oulad(force: bool = False) -> Path:
     student_reg = pd.read_csv(os.path.join(path, "studentRegistration.csv"))
     student_vle = pd.read_csv(os.path.join(path, "studentVle.csv"))
 
-    vle_agg = student_vle.groupby(["id_student", "code_module", "code_presentation"]).agg(
-        total_clicks=("sum_click", "sum"),
-        n_vle_sessions=("sum_click", "count"),
-        mean_clicks=("sum_click", "mean"),
-    ).reset_index()
-    reg_agg = student_reg.groupby(["id_student", "code_module", "code_presentation"]).agg(
-        date_registration=("date_registration", "first"),
-        date_unregistration=("date_unregistration", "first"),
-    ).reset_index()
+    vle_agg = (
+        student_vle.groupby(["id_student", "code_module", "code_presentation"])
+        .agg(
+            total_clicks=("sum_click", "sum"),
+            n_vle_sessions=("sum_click", "count"),
+            mean_clicks=("sum_click", "mean"),
+        )
+        .reset_index()
+    )
+    reg_agg = (
+        student_reg.groupby(["id_student", "code_module", "code_presentation"])
+        .agg(
+            date_registration=("date_registration", "first"),
+            date_unregistration=("date_unregistration", "first"),
+        )
+        .reset_index()
+    )
 
-    df = student_info.merge(vle_agg, on=["id_student", "code_module", "code_presentation"], how="left")
+    df = student_info.merge(
+        vle_agg, on=["id_student", "code_module", "code_presentation"], how="left"
+    )
     df = df.merge(reg_agg, on=["id_student", "code_module", "code_presentation"], how="left")
     df["total_clicks"] = df["total_clicks"].fillna(0)
     df["n_vle_sessions"] = df["n_vle_sessions"].fillna(0)
@@ -252,6 +265,7 @@ def _oulad(force: bool = False) -> Path:
 def _amazon_access(force: bool = False) -> Path:
     """Amazon Employee Access Challenge - binary classification."""
     from sklearn.datasets import fetch_openml
+
     bunch = fetch_openml(data_id=4135, as_frame=True, parser="auto")
     df = bunch.frame
     if df is None or len(df) == 0:
@@ -266,6 +280,7 @@ def _amazon_access(force: bool = False) -> Path:
 def _house_sales(force: bool = False) -> Path:
     """King County House Sales - regression."""
     from sklearn.datasets import fetch_openml
+
     bunch = fetch_openml(data_id=42092, as_frame=True, parser="auto")
     df = bunch.frame
     if df is None or len(df) == 0:
@@ -280,6 +295,7 @@ def _nyc_airbnb(force: bool = False) -> Path:
     """NYC Airbnb Open Data 2019 - regression."""
     try:
         import kagglehub
+
         path = kagglehub.dataset_download("dgomonov/new-york-city-airbnb-open-data")
         csvs = [f for f in os.listdir(path) if f.endswith(".csv")]
         df = pd.read_csv(os.path.join(path, csvs[0]))
@@ -290,7 +306,6 @@ def _nyc_airbnb(force: bool = False) -> Path:
     df = df[df["price"] > 0].reset_index(drop=True)
     df["reviews_per_month"] = df["reviews_per_month"].fillna(0)
     return _save_processed(df, DATA_DIR / DATASET_SPECS["nyc_airbnb"]["output"])
-
 
 
 DOWNLOADERS = {
@@ -320,7 +335,11 @@ def _resolve_datasets(names: Iterable[str]) -> List[str]:
         "amazon": "amazon_access",
         "amazon_employee": "amazon_access",
     }
-    cleaned = [alias_map.get(str(x).strip().lower(), str(x).strip().lower()) for x in names if str(x).strip()]
+    cleaned = [
+        alias_map.get(str(x).strip().lower(), str(x).strip().lower())
+        for x in names
+        if str(x).strip()
+    ]
     if not cleaned or cleaned == ["all"]:
         return list(DATASET_SPECS.keys())
     unknown = sorted(set(cleaned) - set(DATASET_SPECS.keys()))
@@ -336,14 +355,20 @@ def _resolve_datasets(names: Iterable[str]) -> List[str]:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Download and preprocess benchmark datasets into Data/.")
+    parser = argparse.ArgumentParser(
+        description="Download and preprocess benchmark datasets into Data/."
+    )
     parser.add_argument(
         "--datasets",
         nargs="*",
         default=["all"],
         help="Dataset names to import. Default: all available datasets.",
     )
-    parser.add_argument("--force", action="store_true", help="Redownload and overwrite existing raw/processed files.")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Redownload and overwrite existing raw/processed files.",
+    )
     return parser.parse_args()
 
 
@@ -353,6 +378,10 @@ def main() -> None:
     selected = _resolve_datasets(args.datasets)
     print(f"[info] data dir: {DATA_DIR}")
     for name in selected:
+        existing = DATA_DIR / DATASET_SPECS[name]["output"]
+        if existing.exists() and not args.force:
+            print(f"[skip] {name}: {existing} already exists (use --force to replace)")
+            continue
         print(f"[start] {name}: {DATASET_SPECS[name]['description']}")
         out_path = DOWNLOADERS[name](force=bool(args.force))
         print(f"[saved] {name} -> {out_path}")

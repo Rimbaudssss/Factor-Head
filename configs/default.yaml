@@ -1,7 +1,9 @@
 project:
-  name: fgkan_tab
+  name: fg
   output_root: outputs
   seed: 0
+  # Hold the data partition fixed while project.seed varies model init/training.
+  split_seed: 42
   deterministic: true
   device: auto
 dataset:
@@ -35,13 +37,13 @@ preprocessing:
   auto_zero_split_min_positive_unique: 16
   auto_drop_redundant_columns: true
 model:
-  variant: fgkan
+  variant: fg
   z_dim: 256
   m_factors: 16
   k_max: 32
   k_min: 4
   mlp_head_hidden: 8
-  match_fgkan_params: false
+  match_fg_params: false
   gate_top_r: 4
   trunk_hidden: 128
   trunk_layers: 3
@@ -108,6 +110,11 @@ train:
   es_patience: 10
   es_min_delta: 0.0
   es_min_steps: 2000
+  # Used only when early_stopping=true. The validation rows are split from
+  # the training partition; the official test split is never used here.
+  es_validation_fraction: 0.1
+  es_validation_seed: null
+  es_validation_seed_offset: 1009
 optim:
   lr_g: 0.0002
   lr_d: 0.0002
@@ -120,12 +127,14 @@ gumbel:
   tau_start: 1.0
   tau_end: 0.2
 conditioning:
+  # Paired DDPM runs use the same conditioning protocol and width.
   enabled: false
+  ddpm_legacy_variant_specific_dim: false
   cond_loss_weight: 3.0
   cond_loss_type: ce
   cond_focal_gamma: 2.0
   per_sample_condition: true
-  exclude_target_from_conditioning: false
+  exclude_target_from_conditioning: true
   group_sampling: uniform
   category_sampling: uniform
   target_group_boost: 1.0
@@ -241,9 +250,9 @@ plotting:
   max_features_in_support_heatmap: 80
 paper:
   primary_models:
-  - fgkan_ctgan
-  - fgkan_tvae
-  - fgkan-TabDDPM
+  - fg_ctgan
+  - fg_tvae
+  - fg_ddpm
   - ctgan
   - tvae
   - tabddpm
@@ -268,33 +277,30 @@ paper:
   - tstr_auc
   - tstr_r2
   - cond_sat_mean
-  support_representative_model: fgkan_ctgan
+  support_representative_model: fg_ctgan
   support_datasets:
   - bank_marketing
-  - house_sales
+  - nyc_airbnb
   fidelity_datasets_cls:
   - bank_marketing
   fidelity_datasets_reg:
-  - house_sales
+  - nyc_airbnb
   fidelity_models:
-  - fgkan_ctgan
+  - fg_ctgan
   - ctgan
   - tvae
   - tabddpm
   classification_datasets:
   - bank_marketing
-  - default_credit_card_clients
   - diabetes_hospital
   - covertype
   - oulad
   - amazon_access
   regression_datasets:
-  - house_sales
   - year_prediction_msd
   - nyc_airbnb
   main_distribution_columns:
   - duration
-  - balance
 baselines:
   sdv_epochs: 300
   sdv_batch_size: 1020

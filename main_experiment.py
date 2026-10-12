@@ -1,27 +1,39 @@
-﻿import copy
-import csv
+"""Configured multi-dataset benchmark with matched training budgets."""
+
+import copy
 import math
-import shutil
+import sys
 import traceback
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List
 
-ROOT = Path(__file__).resolve().parent
-
-import sys
-
 import pandas as pd
+
+ROOT = Path(__file__).resolve().parent
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.make_figures import generate_all_figures
 from scripts.make_tables import generate_tables
-from scripts.run_experiments import FGKAN_TABDDPM, build_config, canonical_model_name, run_one
-from src.utils import flatten_metrics, load_yaml, merge_dict
-
-
+from scripts.run_experiments import (
+    FG_TABDDPM,
+    append_results,
+    build_config,
+    canonical_model_name,
+    resolve_run_dir,
+    run_one,
+)
+from src.utils import (
+    flatten_metrics,
+    get_git_commit,
+    load_yaml,
+    merge_dict,
+    resolve_split_seed,
+    stable_config_family_hash,
+    stable_config_hash,
+)
 
 
 PREPROCESSING_PRESETS = {
@@ -29,7 +41,7 @@ PREPROCESSING_PRESETS = {
     "standard": {
         "preprocessing": {
             "continuous_transform": "quantile",
-            "quantile_output_distribution": "normal",     
+            "quantile_output_distribution": "normal",
             "continuous_method_overrides": {},
             "auto_zero_inflated_split": False,
             "zero_inflation_snap": False,
@@ -45,11 +57,11 @@ PREPROCESSING_PRESETS = {
 
 _FG_DECODER_PARAMS = {
     "model": {
-        "variant": "fgkan",
+        "variant": "fg",
         "m_factors": "auto",
         "k_max": 48,
         "k_min": 4,
-        "mlp_head_hidden": 8, 
+        "mlp_head_hidden": 8,
         "gate_top_r": 4,
         "trunk_hidden": "auto",
         "trunk_layers": "auto",
@@ -76,8 +88,10 @@ _FG_DECODER_PARAMS = {
         "support_threshold_eval": 0.5,
         "strength_init_mean": 0.0,
         "strength_init_std": 0.2,
+        # Main interpretability protocol is additive-only. RCM remains
+        # available as an explicit ablation by setting enabled=true.
         "rcm": {
-            "enabled": True,
+            "enabled": False,
             "hidden_mult": 5.0,
             "n_layers": 2,
             "dropout": 0.1,
@@ -109,20 +123,24 @@ _CTGAN_PARAMS = {
         "log_frequency": True,
         "pac": 8,
     },
-}  
+}
 
-USER_CONFIG = { 
+USER_CONFIG = {
     "base_config_path": ROOT / "configs" / "default.yaml",
     "datasets_config_path": ROOT / "configs" / "datasets.yaml",
     "datasets": ["classification", "regression"],
     "dataset_groups": {
-        "classification": ["bank_marketing", "diabetes_hospital", "covertype", "oulad", "amazon_access"],
+        "classification": [
+            "bank_marketing",
+            "diabetes_hospital",
+            "covertype",
+            "oulad",
+            "amazon_access",
+        ],
         "regression": ["year_prediction_msd", "nyc_airbnb"],
     },
-    "models": ["fgkan_ctgan", "fgkan_tvae", FGKAN_TABDDPM, "ctgan", "tabddpm", "tvae"],
-
-
-    "seeds": [44],
+    "models": ["fg_ctgan", "fg_tvae", FG_TABDDPM, "ctgan", "tabddpm", "tvae"],
+    "seeds": [42, 43, 44],
     "preprocessing_preset": "advanced",
     "evaluate_only": False,
     "checkpoint_path": None,
@@ -140,9 +158,14 @@ USER_CONFIG = {
         "summary_metric": "corr_error",
     },
     "global_overrides": {
-        "project": {"deterministic": True}, 
-
-        
+        "project": {"deterministic": True},
+        # Primary paired comparisons are unconditional. Explicit conditional
+        # ablations apply the same cond_dim/sampler to both DDPM variants.
+        "conditioning": {
+            "enabled": False,
+            "exclude_target_from_conditioning": True,
+            "ddpm_legacy_variant_specific_dim": False,
+        },
         "train": {
             "num_workers": 0,
             "pin_memory": True,
@@ -220,7 +243,7 @@ USER_CONFIG = {
     },
     "model_overrides": {
         "ctgan": copy.deepcopy(_CTGAN_PARAMS),
-        "fgkan_ctgan": {
+        "fg_ctgan": {
             **copy.deepcopy(_CTGAN_PARAMS),
             **copy.deepcopy(_FG_DECODER_PARAMS),
             "regularization": {
@@ -247,7 +270,8 @@ USER_CONFIG = {
         },
         "tabddpm": {
             "model": {"variant": "tabddpm"},
-            "train": {"early_stopping": True},
+            # Fixed steps keep the paired DDPM compute budget identical.
+            "train": {"early_stopping": False},
             "ddpm": {"T": 100, "t_dim": 64, "use_ddim": False},
             "tabddpm": {
                 "hidden_dim": 256,
@@ -258,7 +282,7 @@ USER_CONFIG = {
     },
 }
 _vae_base = copy.deepcopy(_FG_DECODER_PARAMS)
-_vae_base["model"]["variant"] = "fgkan"
+_vae_base["model"]["variant"] = "fg"
 _vae_base["vae"] = {
     "beta": 1,
     "loss_factor": 2.0,
@@ -267,48 +291,26 @@ _vae_base["vae"] = {
 }
 _vae_base["train"] = {"early_stopping": True}
 _vae_base["optim"] = {"betas": [0.9, 0.999]}
-USER_CONFIG["model_overrides"]["fgkan_tvae"] = copy.deepcopy(_vae_base)
+USER_CONFIG["model_overrides"]["fg_tvae"] = copy.deepcopy(_vae_base)
 
 _ddpm_base = copy.deepcopy(_FG_DECODER_PARAMS)
-_ddpm_base["model"]["variant"] = "fgkan"
+_ddpm_base["model"]["variant"] = "fg"
 _ddpm_base["ddpm"] = {"T": 100, "t_dim": 64, "use_ddim": False}
-_ddpm_base["train"] = {"early_stopping": True}
+_ddpm_base["train"] = {"early_stopping": False}
 _ddpm_base["optim"] = {"betas": [0.9, 0.999]}
-USER_CONFIG["model_overrides"][FGKAN_TABDDPM] = _ddpm_base
+USER_CONFIG["model_overrides"][FG_TABDDPM] = _ddpm_base
 
 
 def _append_or_write_results(results_path: Path, rows: List[Dict], append: bool) -> None:
-    results_path.parent.mkdir(parents=True, exist_ok=True)
-    existing_rows: List[Dict] = []
-    if append and results_path.exists():
-        with results_path.open("r", newline="", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            existing_rows = list(reader)
-    all_rows = existing_rows + rows
-    keyed_rows = {}
-    ordered_keys = []
-    for idx, row in enumerate(all_rows):
-        if {"dataset", "model", "seed"}.issubset(row.keys()):
-            key = (str(row.get("dataset")), str(row.get("model")), str(row.get("seed")))
-        else:
-            key = ("__row__", str(idx), "")
-        if key not in keyed_rows:
-            ordered_keys.append(key)
-        keyed_rows[key] = row
-    all_rows = [keyed_rows[key] for key in ordered_keys if key in keyed_rows]
-    all_keys = set()
-    for row in all_rows:
-        all_keys.update(row.keys())
-    fieldnames = sorted(all_keys)
-    with results_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        for row in all_rows:
-            writer.writerow(row)
+    append_results(results_path, rows, append=append)
 
 
 def _resolve_datasets(datasets_cfg: Dict, user_datasets: List[str]) -> List[str]:
-    datasets_section = datasets_cfg.get("datasets") if isinstance(datasets_cfg.get("datasets"), dict) else datasets_cfg
+    datasets_section = (
+        datasets_cfg.get("datasets")
+        if isinstance(datasets_cfg.get("datasets"), dict)
+        else datasets_cfg
+    )
     configured = sorted(list((datasets_section or {}).keys()))
     raw_groups = USER_CONFIG.get("dataset_groups") or {}
     group_aliases = {
@@ -351,17 +353,18 @@ def _resolve_datasets(datasets_cfg: Dict, user_datasets: List[str]) -> List[str]
 
             for dataset_name in expanded_names:
                 if dataset_name not in configured:
-                    raise ValueError(f"Unknown dataset '{dataset_name}'. Available datasets: {configured}")
+                    raise ValueError(
+                        f"Unknown dataset '{dataset_name}'. Available datasets: {configured}"
+                    )
                 if dataset_name not in requested:
                     requested.append(dataset_name)
         return requested
-    names = [
-        n for n in configured
-        if datasets_section.get(n, {}).get("csv_path") is not None
-    ]
+    names = [n for n in configured if datasets_section.get(n, {}).get("csv_path") is not None]
     if names:
         return names
-    raise ValueError("No datasets configured. Fill USER_CONFIG['datasets'] or configs/datasets.yaml")
+    raise ValueError(
+        "No datasets configured. Fill USER_CONFIG['datasets'] or configs/datasets.yaml"
+    )
 
 
 @lru_cache(maxsize=None)
@@ -381,15 +384,18 @@ def _estimate_train_rows(run_cfg: Dict) -> int:
 
 
 def _apply_dataset_baseline_batch_size(run_cfg: Dict, dataset_name: str, model_name: str) -> Dict:
-    dataset_batch_cfg = dict((USER_CONFIG.get("dataset_baseline_batch_sizes") or {}).get(dataset_name, {}))
+    model_name = canonical_model_name(model_name)
+    dataset_batch_cfg = dict(
+        (USER_CONFIG.get("dataset_baseline_batch_sizes") or {}).get(dataset_name, {})
+    )
     if not dataset_batch_cfg:
         return run_cfg
 
     batch_key_by_model = {
         "ctgan": "sdv_batch_size",
-        "fgkan_ctgan": "sdv_batch_size",
+        "fg_ctgan": "sdv_batch_size",
         "tabddpm": "ddpm_batch_size",
-        FGKAN_TABDDPM: "ddpm_batch_size",
+        FG_TABDDPM: "ddpm_batch_size",
     }
     batch_key = batch_key_by_model.get(model_name)
     if batch_key is None or batch_key not in dataset_batch_cfg:
@@ -401,6 +407,7 @@ def _apply_dataset_baseline_batch_size(run_cfg: Dict, dataset_name: str, model_n
 
 
 def _apply_common_training_budget(run_cfg: Dict, dataset_name: str, model_name: str) -> Dict:
+    model_name = canonical_model_name(model_name)
     steps_map = USER_CONFIG.get("dataset_common_train_steps", {})
     if dataset_name not in steps_map:
         return run_cfg
@@ -408,7 +415,9 @@ def _apply_common_training_budget(run_cfg: Dict, dataset_name: str, model_name: 
     target_steps = int(steps_map[dataset_name])
     run_cfg.setdefault("train", {})
     run_cfg.setdefault("baselines", {})
-    run_cfg = _apply_dataset_baseline_batch_size(run_cfg, dataset_name=dataset_name, model_name=model_name)
+    run_cfg = _apply_dataset_baseline_batch_size(
+        run_cfg, dataset_name=dataset_name, model_name=model_name
+    )
     train_rows = _estimate_train_rows(run_cfg)
 
     def _steps_and_epochs(bs: int) -> tuple:
@@ -416,23 +425,26 @@ def _apply_common_training_budget(run_cfg: Dict, dataset_name: str, model_name: 
         ep = max(1, math.ceil(target_steps / upd))
         return ep * upd, ep, bs
 
-    if model_name in {"fgkan_tvae", "tvae"}:
+    if model_name in {"fg_tvae", "tvae"}:
         batch_size = int(run_cfg["train"].get("batch_size", 512))
         actual_steps, _, batch_size = _steps_and_epochs(batch_size)
         run_cfg.setdefault("vae", {})
         run_cfg["vae"]["steps"] = actual_steps
         run_cfg["train"]["steps"] = actual_steps
         run_cfg["train"]["batch_size"] = batch_size
-    elif model_name in {FGKAN_TABDDPM, "tabddpm"}:
-        batch_size = int(run_cfg["baselines"].get("ddpm_batch_size",
-                         run_cfg["train"].get("batch_size", 512)))
+    elif model_name in {FG_TABDDPM, "tabddpm"}:
+        batch_size = int(
+            run_cfg["baselines"].get("ddpm_batch_size", run_cfg["train"].get("batch_size", 512))
+        )
         actual_steps, _, batch_size = _steps_and_epochs(batch_size)
         run_cfg.setdefault("ddpm", {})
         run_cfg["ddpm"]["steps"] = actual_steps
         run_cfg["train"]["steps"] = actual_steps
         run_cfg["train"]["batch_size"] = batch_size
-    elif model_name in {"ctgan", "fgkan_ctgan"}:
-        batch_size = int(run_cfg["baselines"].get("sdv_batch_size", run_cfg["train"].get("batch_size", 500)))
+    elif model_name in {"ctgan", "fg_ctgan"}:
+        batch_size = int(
+            run_cfg["baselines"].get("sdv_batch_size", run_cfg["train"].get("batch_size", 500))
+        )
         _, epochs, batch_size = _steps_and_epochs(batch_size)
         run_cfg.setdefault("ctgan", {})
         run_cfg["ctgan"]["epochs"] = epochs
@@ -444,13 +456,11 @@ def _apply_common_training_budget(run_cfg: Dict, dataset_name: str, model_name: 
 
 
 def _apply_task_conditioning_policy(run_cfg: Dict) -> Dict:
-    task_type = str(run_cfg.get("dataset", {}).get("task_type", "") or "").lower()
+    """Apply safe defaults without silently changing the paired protocol."""
     run_cfg.setdefault("conditioning", {})
-    if task_type == "regression":
-        run_cfg["conditioning"]["enabled"] = False
-        run_cfg["conditioning"]["exclude_target_from_conditioning"] = True
-    else:
-        run_cfg["conditioning"]["enabled"] = True
+    run_cfg["conditioning"].setdefault("enabled", False)
+    run_cfg["conditioning"].setdefault("exclude_target_from_conditioning", True)
+    run_cfg["conditioning"].setdefault("ddpm_legacy_variant_specific_dim", False)
     return run_cfg
 
 
@@ -467,7 +477,7 @@ def _count_csv_columns(csv_path: str) -> int:
 
 
 def _auto_m_factors(run_cfg: Dict) -> Dict:
-    """Resolve ``m_factors: "auto"`` (or ``-1``) → clamp(n_features // 2, 16, 96)."""
+    """Resolve automatic factors as round(0.33 * n_features), clamped to [8, 48]."""
     mcfg = run_cfg.get("model", {})
     raw = mcfg.get("m_factors")
     if raw is None:
@@ -483,8 +493,10 @@ def _auto_m_factors(run_cfg: Dict) -> Dict:
     n_features = max(1, n_cols - 1)
     resolved = max(_M_FACTORS_MIN, min(_M_FACTORS_MAX, int(round(0.33 * n_features))))
     run_cfg["model"]["m_factors"] = resolved
-    print(f"[auto] m_factors={resolved}  (n_features={n_features}, "
-          f"range=[{_M_FACTORS_MIN}, {_M_FACTORS_MAX}])")
+    print(
+        f"[auto] m_factors={resolved}  (n_features={n_features}, "
+        f"range=[{_M_FACTORS_MIN}, {_M_FACTORS_MAX}])"
+    )
     return run_cfg
 
 
@@ -529,9 +541,11 @@ def _auto_trunk_size(run_cfg: Dict) -> Dict:
     if need_layers:
         run_cfg["model"]["trunk_layers"] = trunk_layers
 
-    print(f"[auto] trunk_hidden={trunk_hidden}, trunk_layers={trunk_layers}  "
-          f"(n_features={n_features}, train_rows={train_rows}, "
-          f"complexity={complexity:.0f}, task={task_type})")
+    print(
+        f"[auto] trunk_hidden={trunk_hidden}, trunk_layers={trunk_layers}  "
+        f"(n_features={n_features}, train_rows={train_rows}, "
+        f"complexity={complexity:.0f}, task={task_type})"
+    )
     return run_cfg
 
 
@@ -562,16 +576,28 @@ def main() -> None:
             if preset_cfg:
                 base_run_cfg = merge_dict(base_run_cfg, preset_cfg)
             base_run_cfg = merge_dict(base_run_cfg, dict(USER_CONFIG.get("global_overrides", {})))
-            base_run_cfg = merge_dict(base_run_cfg, dict((USER_CONFIG.get("dataset_overrides") or {}).get(dataset, {})))
+            base_run_cfg = merge_dict(
+                base_run_cfg, dict((USER_CONFIG.get("dataset_overrides") or {}).get(dataset, {}))
+            )
 
             for model_name in models:
                 run_cfg = copy.deepcopy(base_run_cfg)
-                run_cfg = merge_dict(run_cfg, dict((USER_CONFIG.get("model_overrides") or {}).get(model_name, {})))
+                run_cfg = merge_dict(
+                    run_cfg, dict((USER_CONFIG.get("model_overrides") or {}).get(model_name, {}))
+                )
                 run_cfg = _apply_task_conditioning_policy(run_cfg)
-                run_cfg = _apply_common_training_budget(run_cfg, dataset_name=dataset, model_name=model_name)
+                run_cfg = _apply_common_training_budget(
+                    run_cfg, dataset_name=dataset, model_name=model_name
+                )
                 run_cfg = _auto_m_factors(run_cfg)
                 run_cfg = _auto_trunk_size(run_cfg)
-                run_dir = output_root / dataset / model_name / str(seed)
+                run_dir = resolve_run_dir(
+                    output_root,
+                    dataset,
+                    model_name,
+                    seed,
+                    evaluate_only=bool(USER_CONFIG.get("evaluate_only", False)),
+                )
                 try:
                     metrics = run_one(
                         cfg=run_cfg,
@@ -584,16 +610,30 @@ def main() -> None:
                     metrics = {"failed": 1.0, "error": str(e)}
                     traceback.print_exc()
 
+                recorded_cfg = (
+                    load_yaml(run_dir / "config.yaml")
+                    if (run_dir / "config.yaml").exists()
+                    else run_cfg
+                )
                 row = {
                     "dataset": dataset,
                     "model": model_name,
                     "seed": seed,
+                    "init_seed": int(seed),
+                    "split_seed": int(resolve_split_seed(run_cfg)),
+                    "config_hash": stable_config_hash(recorded_cfg),
+                    "config_family_hash": stable_config_family_hash(recorded_cfg),
+                    "git_commit": get_git_commit(ROOT),
                     **flatten_metrics("", metrics),
                 }
                 rows.append(row)
-                print(f"[done] dataset={dataset} model={model_name} seed={seed} metrics_keys={len(metrics)}")
+                print(
+                    f"[done] dataset={dataset} model={model_name} seed={seed} metrics_keys={len(metrics)}"
+                )
 
-    _append_or_write_results(results_path, rows, append=bool(USER_CONFIG.get("append_results", True)))
+    _append_or_write_results(
+        results_path, rows, append=bool(USER_CONFIG.get("append_results", True))
+    )
     print(f"[saved] results -> {results_path}")
     _append_or_write_results(results_current_path, rows, append=False)
     print(f"[saved] current results -> {results_current_path}")
@@ -604,8 +644,6 @@ def main() -> None:
 
     if bool(USER_CONFIG.get("make_figures", True)):
         fig_dir = output_root / str(USER_CONFIG.get("figures_subdir", "figures"))
-        if fig_dir.exists():
-            shutil.rmtree(fig_dir)
         fig_cfg = dict(USER_CONFIG.get("figure_settings", {}))
         generate_all_figures(
             results_path=results_current_path,

@@ -11,10 +11,19 @@ from .fg_ddpm import FGDDPMModel, build_ddpm_from_config
 from .fg_vae import FGVAEModel, build_vae_from_config
 from .metrics import compute_all_metrics, condition_satisfaction_rate
 from .model import BaseFGTabGenerator, build_generator_from_config
-from .utils import dump_json, get_device, load_checkpoint, resolve_sample_rows_eval, set_seed
+from .utils import (
+    dump_json,
+    get_device,
+    load_checkpoint,
+    resolve_sample_rows_eval,
+    resolve_split_seed,
+    set_seed,
+)
 
 
-def _export_support_matrix(decoder, output_dir: Path, feature_specs=None, threshold: float = 0.5) -> Dict:
+def _export_support_matrix(
+    decoder, output_dir: Path, feature_specs=None, threshold: float = 0.5
+) -> Dict:
     """Extract and save the support/strength/gate matrices from an FG decoder.
 
     Returns a dict of summary metrics suitable for inclusion in eval_metrics.
@@ -26,10 +35,12 @@ def _export_support_matrix(decoder, output_dir: Path, feature_specs=None, thresh
         support_prob = decoder.support_probs(hard=False).detach().cpu().numpy()
         strength = torch.sigmoid(decoder.strength_logits).detach().cpu().numpy()
         gate = support_prob * strength
-        support_hard = (support_prob > threshold).astype(float)
+        support_hard = (support_prob >= threshold).astype(float)
 
     n_features, m_factors = support_prob.shape
-    feature_names = [sp.name for sp in feature_specs] if feature_specs else [f"f{i}" for i in range(n_features)]
+    feature_names = (
+        [sp.name for sp in feature_specs] if feature_specs else [f"f{i}" for i in range(n_features)]
+    )
     factor_names = [f"k{k}" for k in range(m_factors)]
 
     # Save CSVs
@@ -53,15 +64,54 @@ def _export_support_matrix(decoder, output_dir: Path, feature_specs=None, thresh
             basis_weights = basis_weights_fn()
         if basis_weights is not None:
             basis_weights_np = basis_weights.detach().cpu().numpy()
-            basis_families = list(basis_family_names_fn()) if callable(basis_family_names_fn) else [f"basis_{i}" for i in range(basis_weights_np.shape[-1])]
+            basis_families = (
+                list(basis_family_names_fn())
+                if callable(basis_family_names_fn)
+                else [f"basis_{i}" for i in range(basis_weights_np.shape[-1])]
+            )
             top_basis_idx = basis_weights_np.argmax(axis=-1)
             top_basis_name = np.asarray(basis_families, dtype=object)[top_basis_idx]
+            entropy = -(
+                basis_weights_np.clip(1e-8, 1.0) * np.log(basis_weights_np.clip(1e-8, 1.0))
+            ).sum(axis=-1)
+            dominant = basis_weights_np.max(axis=-1)
+            active_mask = support_hard.astype(bool)
+            gate_weight_sum = float(gate.sum())
+            active_count = int(active_mask.sum())
+            weighted_usage = {}
+            active_usage = {}
+            for name in basis_families:
+                family_mask = top_basis_name == name
+                weighted_usage[str(name)] = (
+                    float(gate[family_mask].sum() / gate_weight_sum) if gate_weight_sum > 0 else 0.0
+                )
+                active_usage[str(name)] = (
+                    float(family_mask[active_mask].mean()) if active_count > 0 else 0.0
+                )
             basis_summary = {
-                "basis_entropy_mean": float((-(basis_weights_np.clip(1e-8, 1.0) * np.log(basis_weights_np.clip(1e-8, 1.0))).sum(axis=-1)).mean()),
-                "basis_dominant_share": float(basis_weights_np.max(axis=-1).mean()),
+                # Retain the original all-edge summaries for backwards
+                # compatibility, but do not interpret them as active-route
+                # attribution: inactive edges have arbitrary basis mixtures.
+                "basis_entropy_mean": float(entropy.mean()),
+                "basis_dominant_share": float(dominant.mean()),
                 "basis_family_usage": {
                     str(name): float((top_basis_name == name).mean()) for name in basis_families
                 },
+                "basis_entropy_gate_weighted": (
+                    float((entropy * gate).sum() / gate_weight_sum) if gate_weight_sum > 0 else 0.0
+                ),
+                "basis_dominant_share_gate_weighted": (
+                    float((dominant * gate).sum() / gate_weight_sum) if gate_weight_sum > 0 else 0.0
+                ),
+                "basis_entropy_active": (
+                    float(entropy[active_mask].mean()) if active_count > 0 else 0.0
+                ),
+                "basis_dominant_share_active": (
+                    float(dominant[active_mask].mean()) if active_count > 0 else 0.0
+                ),
+                "basis_family_usage_gate_weighted": weighted_usage,
+                "basis_family_usage_active": active_usage,
+                "basis_active_edge_count": active_count,
             }
             basis_records = []
             top_basis_records = []
@@ -72,20 +122,27 @@ def _export_support_matrix(decoder, output_dir: Path, feature_specs=None, thresh
                         "factor": factor_name,
                     }
                     for family_idx, family_name in enumerate(basis_families):
-                        row[str(family_name)] = float(basis_weights_np[feat_idx, factor_idx, family_idx])
+                        row[str(family_name)] = float(
+                            basis_weights_np[feat_idx, factor_idx, family_idx]
+                        )
                     basis_records.append(row)
-                    top_basis_records.append({
-                        "feature": feat_name,
-                        "factor": factor_name,
-                        "top_basis_family": str(top_basis_name[feat_idx, factor_idx]),
-                    })
-            pd.DataFrame(basis_records).to_csv(output_dir / "basis_weights_feature.csv", index=False)
+                    top_basis_records.append(
+                        {
+                            "feature": feat_name,
+                            "factor": factor_name,
+                            "top_basis_family": str(top_basis_name[feat_idx, factor_idx]),
+                        }
+                    )
+            pd.DataFrame(basis_records).to_csv(
+                output_dir / "basis_weights_feature.csv", index=False
+            )
             pd.DataFrame(top_basis_records).to_csv(output_dir / "top_basis_family.csv", index=False)
             dump_json(basis_summary, output_dir / "basis_summary.json")
             info.update(basis_summary)
 
     # Summary metrics
     info["support_mean"] = float(support_prob.mean())
+    info["support_threshold"] = float(threshold)
     info["support_hard_sparsity"] = float(1.0 - support_hard.mean())
     info["support_nnz_per_feature"] = float(support_hard.sum(axis=1).mean())
     info["support_nnz_per_factor"] = float(support_hard.sum(axis=0).mean())
@@ -189,7 +246,13 @@ def sample_encoded(
     return np.concatenate(outputs, axis=0)
 
 
-def _load_generator(config: Dict, preprocessor: TabularPreprocessor, checkpoint_path: Path, device: torch.device, use_ema: bool):
+def _load_generator(
+    config: Dict,
+    preprocessor: TabularPreprocessor,
+    checkpoint_path: Path,
+    device: torch.device,
+    use_ema: bool,
+):
     generator = build_generator_from_config(config, preprocessor, device=device)
     ckpt = load_checkpoint(checkpoint_path, map_location=str(device))
     generator.load_state_dict(ckpt["generator"], strict=False)
@@ -220,6 +283,7 @@ def _efficiency_from_train_log(train_log_path: Path) -> Dict[str, float]:
 #  VAE-specific sampling & evaluation                                 #
 # ------------------------------------------------------------------ #
 
+
 def sample_vae_encoded(
     model: FGVAEModel,
     n_rows: int,
@@ -248,7 +312,13 @@ def sample_vae_encoded(
     return np.concatenate(outputs, axis=0)
 
 
-def _load_vae(config: Dict, preprocessor: TabularPreprocessor, checkpoint_path: Path, device: torch.device, use_ema: bool):
+def _load_vae(
+    config: Dict,
+    preprocessor: TabularPreprocessor,
+    checkpoint_path: Path,
+    device: torch.device,
+    use_ema: bool,
+):
     """Load a trained FGVAE model from checkpoint."""
     model = build_vae_from_config(config, preprocessor, device=device)
     ckpt = load_checkpoint(checkpoint_path, map_location=str(device))
@@ -269,14 +339,18 @@ def evaluate_fgvae(
     dataset_bundle: Optional[Dict] = None,
     use_ema: bool = True,
 ) -> Dict:
-    """Evaluate a trained FGKAN-TVAE model."""
+    """Evaluate a trained FG-TVAE model."""
     output_dir.mkdir(parents=True, exist_ok=True)
     seed = int(config["project"].get("seed", 0))
     set_seed(seed, deterministic=bool(config["project"].get("deterministic", True)))
     device = get_device(config["project"].get("device", "auto"))
 
     if dataset_bundle is None:
-        dataset_bundle = load_dataset(config["dataset"], seed=seed, preprocessing_cfg=config.get("preprocessing"))
+        dataset_bundle = load_dataset(
+            config["dataset"],
+            seed=resolve_split_seed(config),
+            preprocessing_cfg=config.get("preprocessing"),
+        )
     real_train_df = dataset_bundle["train_df"]
     real_test_df = dataset_bundle["test_df"]
     x_train = dataset_bundle["x_train"]
@@ -293,13 +367,13 @@ def evaluate_fgvae(
     vae_pre_path = output_dir / "vae_preprocessor.pkl"
     if vae_pre_path.exists():
         from .ctgan_core import DataTransformerAdapter
+
         vae_prep = DataTransformerAdapter.load(vae_pre_path)
         x_train_vae = vae_prep.transform(real_train_df)
-        x_test_vae = vae_prep.transform(real_test_df)
+        vae_prep.transform(real_test_df)
         model_prep = vae_prep
     else:
         x_train_vae = x_train
-        x_test_vae = x_test
         model_prep = preprocessor
     meta = preprocessor.metadata
     assert meta is not None
@@ -326,7 +400,9 @@ def evaluate_fgvae(
     sample_tau = float(
         sample_cfg.get(
             "sample_tau",
-            config["eval"].get("sample_tau", max(0.5, float(config.get("gumbel", {}).get("tau_end", 0.2)))),
+            config["eval"].get(
+                "sample_tau", max(0.5, float(config.get("gumbel", {}).get("tau_end", 0.2)))
+            ),
         )
     )
     x_fake = sample_vae_encoded(
@@ -349,8 +425,11 @@ def evaluate_fgvae(
     if model.is_fg:
         model_meta = model_prep.metadata if hasattr(model_prep, "metadata") else meta
         vae_support_info = _export_support_matrix(
-            model.decoder, output_dir,
-            feature_specs=model_meta.get_feature_specs() if hasattr(model_meta, "get_feature_specs") else None,
+            model.decoder,
+            output_dir,
+            feature_specs=model_meta.get_feature_specs()
+            if hasattr(model_meta, "get_feature_specs")
+            else None,
             threshold=float(config.get("model", {}).get("support_threshold_eval", 0.5)),
         )
 
@@ -384,6 +463,7 @@ def evaluate_fgvae(
 #  DDPM-specific sampling & evaluation                                #
 # ------------------------------------------------------------------ #
 
+
 def sample_ddpm_encoded(
     model: FGDDPMModel,
     n_rows: int,
@@ -416,7 +496,9 @@ def sample_ddpm_encoded(
     return np.concatenate(outputs, axis=0)
 
 
-def _load_ddpm(config: Dict, preprocessor, checkpoint_path: Path, device: torch.device, use_ema: bool):
+def _load_ddpm(
+    config: Dict, preprocessor, checkpoint_path: Path, device: torch.device, use_ema: bool
+):
     """Load a trained FGDDPM model from checkpoint.
 
     *preprocessor* can be either a ``TabularPreprocessor`` or a
@@ -441,14 +523,18 @@ def evaluate_fgddpm(
     dataset_bundle: Optional[Dict] = None,
     use_ema: bool = True,
 ) -> Dict:
-    """Evaluate a trained FGKAN-TabDDPM model."""
+    """Evaluate a trained FG-TabDDPM model."""
     output_dir.mkdir(parents=True, exist_ok=True)
     seed = int(config["project"].get("seed", 0))
     set_seed(seed, deterministic=bool(config["project"].get("deterministic", True)))
     device = get_device(config["project"].get("device", "auto"))
 
     if dataset_bundle is None:
-        dataset_bundle = load_dataset(config["dataset"], seed=seed, preprocessing_cfg=config.get("preprocessing"))
+        dataset_bundle = load_dataset(
+            config["dataset"],
+            seed=resolve_split_seed(config),
+            preprocessing_cfg=config.get("preprocessing"),
+        )
     real_train_df = dataset_bundle["train_df"]
     real_test_df = dataset_bundle["test_df"]
     x_train = dataset_bundle["x_train"]
@@ -466,13 +552,13 @@ def evaluate_fgddpm(
     ddpm_pre_path = output_dir / "ddpm_preprocessor.pkl"
     if ddpm_pre_path.exists():
         from .tabddpm_preprocessor import TabDDPMPreprocessor
+
         ddpm_prep = TabDDPMPreprocessor.load(ddpm_pre_path)
         x_train_ddpm = ddpm_prep.transform(real_train_df)
-        x_test_ddpm = ddpm_prep.transform(real_test_df)
+        ddpm_prep.transform(real_test_df)
         model_prep = ddpm_prep
     else:
         x_train_ddpm = x_train
-        x_test_ddpm = x_test
         model_prep = preprocessor
     meta = preprocessor.metadata
     assert meta is not None
@@ -484,7 +570,10 @@ def evaluate_fgddpm(
 
     model, ckpt = _load_ddpm(config, model_prep, checkpoint_path, device=device, use_ema=use_ema)
     model.set_data_stats(x_train_ddpm)
-    use_conditioning = bool(config.get("conditioning", {}).get("enabled", True)) and int(getattr(model, "cond_dim", 0)) > 0
+    use_conditioning = (
+        bool(config.get("conditioning", {}).get("enabled", True))
+        and int(getattr(model, "cond_dim", 0)) > 0
+    )
     n_rows = resolve_sample_rows_eval(
         config.get("train"),
         train_rows=len(real_train_df),
@@ -524,8 +613,11 @@ def evaluate_fgddpm(
     if model.is_fg:
         _model_meta = model_prep.metadata if hasattr(model_prep, "metadata") else meta
         ddpm_support_info = _export_support_matrix(
-            model.denoiser.decoder, output_dir,
-            feature_specs=_model_meta.get_feature_specs() if hasattr(_model_meta, "get_feature_specs") else None,
+            model.denoiser.decoder,
+            output_dir,
+            feature_specs=_model_meta.get_feature_specs()
+            if hasattr(_model_meta, "get_feature_specs")
+            else None,
             threshold=float(config.get("model", {}).get("support_threshold_eval", 0.5)),
         )
 
@@ -620,6 +712,7 @@ def _conditioned_target_satisfaction_metrics(
 #  Official TVAE evaluation                                           #
 # ------------------------------------------------------------------ #
 
+
 def evaluate_tvae(
     config: Dict,
     output_dir: Path,
@@ -633,7 +726,7 @@ def evaluate_tvae(
     compute metrics against the real data (which was preprocessed by our
     ``TabularPreprocessor`` for consistent metric computation).
     """
-    from .tvae_official import OfficialTVAE, build_official_tvae
+    from .tvae_official import build_official_tvae
 
     output_dir.mkdir(parents=True, exist_ok=True)
     seed = int(config["project"].get("seed", 0))
@@ -641,7 +734,11 @@ def evaluate_tvae(
     device = get_device(config["project"].get("device", "auto"))
 
     if dataset_bundle is None:
-        dataset_bundle = load_dataset(config["dataset"], seed=seed, preprocessing_cfg=config.get("preprocessing"))
+        dataset_bundle = load_dataset(
+            config["dataset"],
+            seed=resolve_split_seed(config),
+            preprocessing_cfg=config.get("preprocessing"),
+        )
     real_train_df = dataset_bundle["train_df"]
     real_test_df = dataset_bundle["test_df"]
     x_train = dataset_bundle["x_train"]
@@ -660,6 +757,7 @@ def evaluate_tvae(
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
     from .utils import load_checkpoint
+
     ckpt = load_checkpoint(checkpoint_path, map_location=str(device))
     transformer = ckpt["transformer"]
 
@@ -719,7 +817,7 @@ def evaluate_tvae(
     return metrics
 
 
-def evaluate_fgkan(
+def evaluate_fg(
     config: Dict,
     output_dir: Path,
     checkpoint_path: Optional[Path] = None,
@@ -732,7 +830,11 @@ def evaluate_fgkan(
     device = get_device(config["project"].get("device", "auto"))
 
     if dataset_bundle is None:
-        dataset_bundle = load_dataset(config["dataset"], seed=seed, preprocessing_cfg=config.get("preprocessing"))
+        dataset_bundle = load_dataset(
+            config["dataset"],
+            seed=resolve_split_seed(config),
+            preprocessing_cfg=config.get("preprocessing"),
+        )
     real_train_df = dataset_bundle["train_df"]
     real_test_df = dataset_bundle["test_df"]
     x_train = dataset_bundle["x_train"]
@@ -752,7 +854,9 @@ def evaluate_fgkan(
     if not checkpoint_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
-    generator, ckpt = _load_generator(config, preprocessor, checkpoint_path, device=device, use_ema=use_ema)
+    generator, ckpt = _load_generator(
+        config, preprocessor, checkpoint_path, device=device, use_ema=use_ema
+    )
     n_rows = resolve_sample_rows_eval(
         config.get("train"),
         train_rows=len(real_train_df),
@@ -779,7 +883,9 @@ def evaluate_fgkan(
         device=device,
         condition_sampler=condition_sampler,
         tau=sample_tau,
-        apply_gate_topk=bool(sample_cfg.get("apply_gate_topk", config["eval"].get("apply_gate_topk", False))),
+        apply_gate_topk=bool(
+            sample_cfg.get("apply_gate_topk", config["eval"].get("apply_gate_topk", False))
+        ),
     )
     synth_df = preprocessor.inverse_transform(x_fake)
     if config.get("eval", {}).get("save_samples", True):
@@ -787,7 +893,8 @@ def evaluate_fgkan(
 
     # Export support/strength/gate matrices
     support_info = _export_support_matrix(
-        generator, output_dir,
+        generator,
+        output_dir,
         feature_specs=meta.get_feature_specs() if hasattr(meta, "get_feature_specs") else None,
         threshold=float(config.get("model", {}).get("support_threshold_eval", 0.5)),
     )
@@ -817,7 +924,9 @@ def evaluate_fgkan(
             device=device,
             batch_size=int(config["train"]["batch_size"]),
             tau=sample_tau,
-            apply_gate_topk=bool(sample_cfg.get("apply_gate_topk", config["eval"].get("apply_gate_topk", False))),
+            apply_gate_topk=bool(
+                sample_cfg.get("apply_gate_topk", config["eval"].get("apply_gate_topk", False))
+            ),
             seed=seed,
         )
     )
@@ -830,6 +939,10 @@ def evaluate_fgkan(
 
     dump_json(metrics, output_dir / "eval_metrics.json")
     return metrics
+
+
+# Legacy entry point retained for archived experiment scripts.
+evaluate_fgkan = evaluate_fg
 
 
 def _parse_args():
@@ -845,7 +958,7 @@ if __name__ == "__main__":
 
     args = _parse_args()
     cfg = load_yaml(Path(args.config))
-    result = evaluate_fgkan(
+    result = evaluate_fg(
         cfg,
         output_dir=Path(args.output_dir),
         checkpoint_path=Path(args.checkpoint_path) if args.checkpoint_path else None,
